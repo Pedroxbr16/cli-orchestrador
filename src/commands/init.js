@@ -1,4 +1,4 @@
-import { lstat, mkdir, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { loadConfig } from '../config/loader.js';
 import { defaults } from '../config/defaults.js';
@@ -17,6 +17,7 @@ const DIRS = [
   '.oraculo/logs',
   '.oraculo/tasks',
 ];
+const SPECIALISTS = ['frontend', 'backend', 'infra'];
 
 async function ensureDir(cwd, rel, report, dryRun) {
   const root = resolve(cwd);
@@ -43,28 +44,39 @@ async function ensureDir(cwd, rel, report, dryRun) {
   report[missing ? 'created' : 'existing'].push(rel + '/');
 }
 
-async function ensureConfig(cwd, report, dryRun) {
-  const rel = 'oraculo.config.json';
+async function ensureFile(cwd, rel, contents, report, dryRun) {
   const path = resolve(cwd, rel);
   let stat;
   try {
     stat = await lstat(path);
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
-    if (!dryRun) await writeFile(path, JSON.stringify(defaults, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    if (!dryRun) await writeFile(path, await contents(), { flag: 'wx', mode: 0o600 });
     report.created.push(rel);
     return;
   }
   if (stat.isSymbolicLink()) throw policyError(`symlink não esperado em init: ${rel}`);
+  if (!stat.isFile()) throw policyError(`init não sobrescreve caminho existente: ${rel}`);
   report.existing.push(rel);
 }
 
-export async function initCommand({ cwd = process.cwd(), dryRun = false } = {}) {
+export async function initCommand({ cwd = process.cwd(), dryRun = false, specialists = false, print = true } = {}) {
   const config = await loadConfig({ cwd });
   requireAccess(config.permissions.filesystem, true, 'filesystem');
   const report = { dryRun, created: [], existing: [] };
-  await ensureConfig(cwd, report, dryRun);
+  await ensureFile(cwd, 'oraculo.config.json', () => JSON.stringify(defaults, null, 2) + '\n', report, dryRun);
   for (const dir of DIRS) await ensureDir(cwd, dir, report, dryRun);
-  console.log(JSON.stringify(report, null, 2));
+  if (specialists) {
+    const knowledge = 'knowledge/global/especialidades';
+    await ensureDir(cwd, knowledge, report, dryRun);
+    for (const name of SPECIALISTS) {
+      const profile = `agents/${name}`;
+      await ensureDir(cwd, profile, report, dryRun);
+      for (const path of [`${profile}/agent.yaml`, `${profile}/prompt.md`, `${knowledge}/${name}.md`]) {
+        await ensureFile(cwd, path, () => readFile(new URL(`../../${path}`, import.meta.url)), report, dryRun);
+      }
+    }
+  }
+  if (print) console.log(JSON.stringify(report, null, 2));
   return report;
 }

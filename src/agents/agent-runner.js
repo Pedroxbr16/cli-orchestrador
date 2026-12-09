@@ -2,7 +2,7 @@ import { listMemory } from '../memory/memory-manager.js';
 import { loadConfig } from '../config/loader.js';
 import { AgentManager } from './agent-manager.js';
 import { buildAgentContext } from './agent-context.js';
-import { assertAgentExecution } from '../permissions/permission-manager.js';
+import { assertAgentContextExecution } from '../permissions/permission-manager.js';
 import { requireAccess } from '../permissions/policies.js';
 import { listDocuments, selectDocuments } from '../knowledge/knowledge-manager.js';
 import { searchDocuments } from '../knowledge/retriever.js';
@@ -66,29 +66,36 @@ export async function prepareAgentRun({ agent, prompt, cwd = process.cwd() }) {
 
 export async function runAgent(options) {
   const prepared = await prepareAgentRun(options);
-  const permissions = prepared.context.permissions;
-  const write = permissions.filesystem === 'read-write' || permissions.gitLocal === 'read-write';
-  assertAgentExecution(prepared.adapter.name, { write });
-  const result = await prepared.adapter.run(prepared.context.task, {
-    cwd: options.cwd, context: prepared.context, cancelSignal: options.cancelSignal,
-  });
+  const previous = options.previousTurn;
+  const { context } = prepared;
+  if (options.terminalMarkdown) context.terminalMarkdown = true;
+  if (previous && previous.agent === context.agent && previous.engine === context.engine &&
+      previous.model === context.model) {
+    context.conversation = { task: previous.task.slice(0, 1500), answer: previous.answer.slice(0, 3500) };
+  }
+  return executeAgentRun(prepared, options);
+}
+
+export async function executeAgentRun({ adapter, context }, { cwd, cancelSignal } = {}) {
+  assertAgentContextExecution(adapter.name, context.permissions);
+  const result = await adapter.run(context.task, { cwd, context, cancelSignal });
   const extracted = extractAgentKnowledge(result.output, {
-    mode: prepared.context.knowledgeWrite,
+    mode: context.knowledgeWrite,
   });
   const knowledge = { written: [], errors: [...extracted.errors] };
   if (extracted.entries.length) {
     try {
       knowledge.written = await persistAgentKnowledge(extracted.entries, {
-        cwd: options.cwd,
-        agent: prepared.context.agent,
+        cwd,
+        agent: context.agent,
       });
       try {
         await appendAudit({
-          agent: prepared.context.agent,
-          engine: prepared.context.engine,
+          agent: context.agent,
+          engine: context.engine,
           status: 'knowledge-written',
           documents: knowledge.written,
-        }, { cwd: options.cwd });
+        }, { cwd });
       } catch {
         // A resposta e o knowledge gravado não são perdidos por falha de auditoria.
       }
@@ -98,6 +105,8 @@ export async function runAgent(options) {
   }
   return {
     ...result,
+    engine: context.engine,
+    model: result.model ?? context.model,
     output: extracted.output || (knowledge.written.length ? 'Conhecimento registrado.' : result.output),
     knowledge,
   };

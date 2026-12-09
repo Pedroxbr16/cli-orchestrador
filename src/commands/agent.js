@@ -6,6 +6,8 @@ import { loadConfig } from '../config/loader.js';
 import { requireAccess } from '../permissions/policies.js';
 import { buildAgentContext } from '../agents/agent-context.js';
 import { runAgent, prepareAgentRun } from '../agents/agent-runner.js';
+import { assertAgentContextExecution } from '../permissions/permission-manager.js';
+import { AgentManager } from '../agents/agent-manager.js';
 
 async function checkAccess(cwd, write = false) {
   const config = await loadConfig({ cwd });
@@ -29,7 +31,7 @@ export const ENGINE_OPTIONS = Object.freeze([
   {
     id: 'opencode',
     models: ['default', '<provider>/<model>'],
-    discovery: 'execute opencode models para listar os modelos dos provedores conectados',
+    discovery: 'consulte os modelos do servidor OpenCode V2 configurado em ORACULO_OPENCODE_URL',
   },
 ]);
 
@@ -70,16 +72,23 @@ export async function showAgentCommand(name, { cwd = process.cwd() } = {}) {
   const config = await checkAccess(cwd);
   const agent = await loadAgent(name, { cwd });
   const context = buildAgentContext(agent, 'prévia', config);
-  // Codex e Claude Code executam apenas perfis read-only.
-  const write = context.permissions.filesystem === 'read-write' || context.permissions.gitLocal === 'read-write';
+  let execution = 'read-only';
+  try {
+    assertAgentContextExecution(new AgentManager().getAgent(agent.engine).name, context.permissions);
+  } catch (error) {
+    if (error.code !== 'AGENT_POLICY_UNSUPPORTED') throw error;
+    execution = 'blocked';
+  }
   const result = { ...agent, effectivePermissions: context.permissions,
-    execution: ['codex', 'claude'].includes(agent.engine) && !write ? 'read-only' : 'blocked', knowledgeLoaded: false };
+    execution, knowledgeLoaded: false };
   console.log(JSON.stringify(result, null, 2));
   return result;
 }
 
 export async function runAgentCommand(name, promptParts, { cwd = process.cwd() } = {}) {
-  return runAgent({ agent: name, prompt: promptParts.join(' '), cwd });
+  const result = await runAgent({ agent: name, prompt: promptParts.join(' '), cwd });
+  if (result?.output) console.log(result.output);
+  return result;
 }
 
 const UPDATABLE = ['engine', 'role', 'model', 'reasoningEffort', 'description'];

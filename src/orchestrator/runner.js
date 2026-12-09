@@ -12,7 +12,7 @@ export async function executeSequence(plan, { execute, cancelSignal, onStep = as
     const startedAt = new Date().toISOString();
     try {
       const result = await execute({ ...step, context }, { cancelSignal });
-      if (cancelSignal?.aborted) return { status: 'canceled', steps };
+      cancelSignal?.throwIfAborted();
       if (!result || result.success !== true) throw Object.assign(new Error('Etapa falhou.'), { code: 'STEP_FAILED' });
       const data = result.output;
       const serialized = JSON.stringify(data);
@@ -21,13 +21,13 @@ export async function executeSequence(plan, { execute, cancelSignal, onStep = as
       }
       outputs.set(step.output, JSON.parse(serialized));
       steps.push({ agent: step.agent, output: step.output, startedAt, status: 'completed' });
-      await onStep([...steps]);
     } catch (error) {
       const status = cancelSignal?.aborted ? 'canceled' : 'failed';
       steps.push({ agent: step.agent, output: step.output, startedAt, status, code: error.code ?? 'STEP_FAILED' });
       await onStep([...steps]);
       return { status, steps };
     }
+    await onStep([...steps]);
   }
   return { status: 'completed', steps, outputs: Object.fromEntries(outputs) };
 }

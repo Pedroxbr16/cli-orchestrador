@@ -94,10 +94,11 @@ test('config rejeita timeout inválido e proteções não booleanas', () => {
 });
 
 test('adapters recusam execução fora do contrato seguro', async () => {
-  await assert.rejects(new OpenCodeAdapter().run('teste'), { code: 'AGENT_POLICY_UNSUPPORTED' });
+  await assert.rejects(new OpenCodeAdapter().run('teste'), { code: 'AGENT_EXECUTION_ERROR' });
   await assert.rejects(new CodexAdapter().run('teste'), { code: 'AGENT_EXECUTION_ERROR' });
   await assert.rejects(new ClaudeCodeAdapter().run('teste'), { code: 'AGENT_EXECUTION_ERROR' });
   const write = { permissions: { filesystem: 'read-write', gitLocal: 'read-only', gitRemote: 'disabled' } };
+  await assert.rejects(new OpenCodeAdapter().run('teste', { context: write }), { code: 'AGENT_POLICY_UNSUPPORTED' });
   await assert.rejects(new CodexAdapter().run('teste', { context: write }), { code: 'AGENT_POLICY_UNSUPPORTED' });
   await assert.rejects(new ClaudeCodeAdapter().run('teste', { context: write }), { code: 'AGENT_POLICY_UNSUPPORTED' });
 });

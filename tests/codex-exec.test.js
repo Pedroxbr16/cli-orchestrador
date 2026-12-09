@@ -189,5 +189,5 @@ test('runAgent bloqueia perfil codex com escrita antes de subprocessos', async (
   await createAgent('dev', { cwd, engine: 'codex' });
   await assert.rejects(runAgent({ agent: 'dev', prompt: 'implemente', cwd }), { code: 'AGENT_POLICY_UNSUPPORTED' });
   await assert.rejects(access(join(cwd, 'worktrees')));
-  await assert.rejects(new OpenCodeAdapter().run('x', { context: {} }), { code: 'AGENT_POLICY_UNSUPPORTED' });
+  await assert.rejects(new OpenCodeAdapter().run('x', { context: {} }), { code: 'AGENT_EXECUTION_ERROR' });
 });

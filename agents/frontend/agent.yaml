@@ -1,0 +1,11 @@
+name: frontend
+description: Interface, acessibilidade, responsividade e design system
+engine: codex
+role: frontend
+skills: [frontend, ui, ux, css, design-system, acessibilidade]
+knowledge: [global/especialidades/frontend.md]
+permissions:
+  filesystem: read-only
+  gitLocal: read-only
+  gitRemote: disabled
+prompt: ./prompt.md

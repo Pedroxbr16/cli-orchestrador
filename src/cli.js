@@ -171,10 +171,20 @@ memory.command('list')
   .action(agentAction((options) => memoryList(options)));
 
 program.command('pipeline')
+  .description('Executa etapas encadeadas de leitura e registra os metadados da sessão')
   .argument('<task>')
   .option('--file <path>', 'Pipeline YAML no projeto')
   .option('--dry-run', 'Valida e mostra etapas sem executar')
-  .action(agentAction((task, options) => pipelineCommand(task, options)));
+  .action(agentAction(async (task, options) => {
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    process.on('SIGINT', cancel);
+    try {
+      return await pipelineCommand(task, { ...options, cancelSignal: controller.signal });
+    } finally {
+      process.off('SIGINT', cancel);
+    }
+  }));
 const sessions = program.command('sessions').description('Metadados das execuções');
 sessions.command('list').action(agentAction(async () => console.log(JSON.stringify(await listSessions(), null, 2))));
 sessions.command('show').argument('<id>')
@@ -202,6 +212,7 @@ program.command('chat')
 
 program.command('init')
   .description('Cria oraculo.config.json, agents/, knowledge/ e .oraculo/ sem sobrescrever nada')
+  .option('--specialists', 'Instala os perfis frontend, backend e infra com suas referências')
   .option('--dry-run', 'Mostra o que seria criado sem criar nada')
   .action(agentAction((options) => initCommand(options)));
 

@@ -1,5 +1,8 @@
 import { listAgents } from '../agents/agent-loader.js';
 import { knowledgeSettings } from '../knowledge/knowledge-manager.js';
+import { AgentManager } from '../agents/agent-manager.js';
+import { buildAgentContext } from '../agents/agent-context.js';
+import { assertAgentContextExecution } from '../permissions/permission-manager.js';
 
 const normalize = (value) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const intents = {
@@ -8,29 +11,62 @@ const intents = {
   reviewer: ['revis', 'review', 'regress'],
   security: ['segur', 'security', 'autentic', 'auth', 'oauth', 'ldap', 'vulnerab'],
 };
+const specialties = {
+  frontend: ['frontend', 'front end', 'interface', 'ui', 'ux', 'css', 'html', 'react', 'vue', 'svelte',
+    'layout', 'componente visual', 'acessibilidade', 'responsividade', 'design system', 'dashboard', 'landing page'],
+  backend: ['backend', 'back end', 'api', 'apis', 'endpoint', 'endpoints', 'banco de dados', 'database', 'sql', 'orm',
+    'migration', 'migracao', 'fila', 'queue', 'webhook', 'graphql', 'contrato da api'],
+  infra: ['infra', 'infraestrutura', 'infrastructure', 'devops', 'deploy', 'rollback', 'docker', 'dockerfile',
+    'kubernetes', 'terraform', 'ansible', 'ci cd', 'github actions', 'gitlab ci', 'observabilidade', 'provisionamento'],
+};
 
-export async function routeTask(task, { cwd = process.cwd(), skills = [] } = {}) {
+const terms = (value) => normalize(value).match(/[\p{L}\p{N}]+/gu) ?? [];
+
+export async function routeTask(task, { cwd = process.cwd(), skills = [], executableOnly = false } = {}) {
   if (typeof task !== 'string' || !task.trim() || task.length > 4096) throw new Error('Tarefa deve ter de 1 a 4096 caracteres.');
   if (!Array.isArray(skills) || skills.length > 20 || skills.some((skill) => typeof skill !== 'string' || !skill.trim() || skill.length > 100)) {
     throw new Error('Informe até 20 skills não vazias.');
   }
   const config = await knowledgeSettings(cwd);
   const entries = await listAgents({ cwd });
-  const words = normalize(task).match(/[\p{L}\p{N}_-]+/gu) ?? [];
+  const words = terms(task);
+  const sentence = ` ${words.join(' ')} `;
+  const mentions = (phrase) => sentence.includes(` ${phrase} `);
   const required = [...new Set(skills.map(normalize))];
   const candidates = [];
+  const ignored = entries.filter((entry) => entry.error).map(({ name, error }) => ({ name, error }));
+  const manager = executableOnly ? new AgentManager() : null;
   for (const { agent } of entries) {
     if (!agent) continue;
     const available = agent.skills.map(normalize);
     if (!required.every((skill) => available.includes(skill))) continue;
+    if (manager) {
+      try {
+        const { permissions } = buildAgentContext(agent, task, config);
+        assertAgentContextExecution(manager.getAgent(agent.engine).name, permissions);
+      } catch (error) {
+        if (error.code !== 'AGENT_POLICY_UNSUPPORTED') throw error;
+        ignored.push({ name: agent.name, error: error.message });
+        continue;
+      }
+    }
     const reasons = [];
     let score = required.length * 10;
     if (required.length) reasons.push('skills solicitadas: ' + required.join(', '));
-    const mentioned = available.filter((skill) => normalize(task).includes(skill));
+    const mentioned = available.filter((skill) => {
+      const phrase = terms(skill).join(' ');
+      return phrase && mentions(phrase);
+    });
     score += mentioned.length * 5;
     if (mentioned.length) reasons.push('skills mencionadas: ' + mentioned.join(', '));
-    const matched = (intents[normalize(agent.role)] ?? []).filter((term) => words.some((word) => word.startsWith(term)));
-    score += matched.length * 3;
+    const role = normalize(agent.role);
+    const specialist = Object.hasOwn(specialties, role);
+    const matched = specialist
+      ? specialties[role].filter(mentions)
+      : Object.hasOwn(intents, role)
+        ? intents[role].filter((term) => words.some((word) => word.startsWith(term)))
+        : [];
+    score += matched.length * (specialist ? 7 : 3);
     if (matched.length) reasons.push('intenção compatível com ' + agent.role + ': ' + matched.join(', '));
     candidates.push({
       agent: agent.name,
@@ -43,14 +79,15 @@ export async function routeTask(task, { cwd = process.cwd(), skills = [] } = {})
     });
   }
   candidates.sort((a, b) => b.score - a.score || a.agent.localeCompare(b.agent));
-  const ignored = entries.filter((entry) => entry.error).map(({ name, error }) => ({ name, error }));
   if (!candidates.length && required.length) throw new Error('Nenhum agent válido possui todas as skills solicitadas.');
   if (candidates[0]?.score > 0) return { selected: candidates[0], candidates, fallback: false, ignored };
   const configured = candidates.find((candidate) => candidate.agent === config.agents.default);
-  const fallback = configured ??
-    candidates.find((candidate) => normalize(candidate.role) === 'developer') ??
-    candidates[0];
+  const general = candidates.find((candidate) => normalize(candidate.role) === 'developer');
+  const fallback = configured ?? general ?? candidates[0];
   if (!fallback) {
+    if (executableOnly && entries.some(({ agent }) => agent)) {
+      throw new Error('Nenhum perfil pode executar com a política atual. Confira /agents ou instale os perfis de leitura com /iniciar.');
+    }
     throw new Error('Nenhum agent personalizado válido está disponível. Defina um perfil em agents/.');
   }
   return {
@@ -58,7 +95,7 @@ export async function routeTask(task, { cwd = process.cwd(), skills = [] } = {})
       ...fallback,
       reasons: [configured
         ? 'sem correspondência; usando agents.default'
-        : 'sem correspondência; usando perfil geral'],
+        : general ? 'sem correspondência; usando perfil geral' : 'sem correspondência; usando primeiro perfil disponível'],
     },
     candidates, fallback: true, ignored,
   };

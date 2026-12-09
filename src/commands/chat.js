@@ -11,11 +11,65 @@ import { AgentManager } from '../agents/agent-manager.js';
 import { listAgents } from '../agents/agent-loader.js';
 import { agentOptionsCommand, agentPermissionsCommand, updateAgentCommand } from './agent.js';
 import { listWorktrees, createWorktree, removeWorktree } from '../git/worktree.js';
+import { initCommand } from './init.js';
+import { createChatUsage } from '../terminal/chat-usage.js';
+import { createChatView } from '../terminal/chat-view.js';
+import { PROVIDERS, launchProviderLogin, providerLogin, providerStatuses } from './connect.js';
 
 // Histórico persistente do REPL: últimas linhas, sem segredos além do que o
 // próprio usuário digitou. Falha de persistência nunca interrompe a sessão.
 const HISTORY_FILE = '.oraculo/chat-history';
 const HISTORY_LIMIT = 200;
+const COMMANDS = [
+  ['/menu', 'abre o menu de atalhos'],
+  ['/connect [provedor]', 'verifica conexões e abre o login oficial do provedor'],
+  ['/help', 'esta ajuda'],
+  ['/escolher', 'escolhe um perfil ou volta ao modo automático'],
+  ['/uso', 'mostra tokens, contexto e cota do provedor'],
+  ['/iniciar', 'instala os perfis de leitura e suas referências neste projeto'],
+  ['/rota <tarefa>', 'mostra a especialidade e o perfil que receberiam uma tarefa'],
+  ['/agents', 'lista perfis, engines, modelos e permissões'],
+  ['/agent [nome]', 'mostra o agente atual ou troca de agente'],
+  ['/agent options', 'lista engines e formatos de modelo'],
+  ['/agent config <nome> [engine|model|effort] [valor]', 'consulta ou altera o perfil'],
+  ['/permissions [agente] [campo] [valor]', 'consulta ou altera permissões'],
+  ['/worktrees', 'lista worktrees'],
+  ['/worktree create <nome> [branch]', 'cria uma worktree'],
+  ['/worktree remove <nome>', 'remove uma worktree limpa'],
+  ['/sair', 'encerra (Ctrl+D também encerra)'],
+];
+const SHORTCUTS = [
+  ['/escolher', 'Escolher agente'],
+  ['/agents', 'Ver perfis e permissões'],
+  ['/worktrees', 'Ver worktrees'],
+  ['/help', 'Abrir a ajuda'],
+  ['/uso', 'Ver tokens e cota'],
+  ['/iniciar', 'Instalar perfis neste projeto'],
+  ['/connect', 'Conectar provedores'],
+  ['/sair', 'Encerrar a sessão'],
+];
+const RESERVED_TARGETS = ['auto', 'options', 'config'];
+
+async function completeCommand(line, cwd) {
+  if (!line.startsWith('/')) return [[], line];
+  const candidates = COMMANDS.map(([usage]) => usage.split(/ [<\[]/, 1)[0]);
+  if (line.startsWith('/connect ')) {
+    candidates.push(...Object.keys(PROVIDERS).map((id) => `/connect ${id}`));
+  }
+  if (/^\/(agent|permissions) [a-z0-9-]*$/.test(line)) {
+    const prefix = line.slice(0, line.indexOf(' ') + 1);
+    const selectingAgent = prefix === '/agent ';
+    if (selectingAgent) candidates.push('/agent auto');
+    try {
+      for (const { name, agent } of await listAgents({ cwd })) {
+        if (agent && !(selectingAgent && RESERVED_TARGETS.includes(name))) candidates.push(prefix + name);
+      }
+    } catch {
+      // Ainda oferece os comandos fixos se a pasta de perfis não puder ser lida.
+    }
+  }
+  return [candidates.filter((candidate) => candidate.startsWith(line)), line];
+}
 
 async function loadHistory(cwd) {
   try {
@@ -42,48 +96,51 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
   auto = auto || !agent;
   // Anexa ao input ANTES de qualquer await: dados de pipe que chegam
   // durante o setup são enfileirados pelo iterador em vez de perdidos.
-  const rl = readline.createInterface({ input, output, terminal: Boolean(output.isTTY), historySize: HISTORY_LIMIT });
+  const pretty = Boolean(output.isTTY);
+  const interactive = pretty && Boolean(input.isTTY);
+  const rl = readline.createInterface({
+    input, output, terminal: interactive, historySize: HISTORY_LIMIT,
+    completer: (line, done) => {
+      completeCommand(line, cwd).then((result) => done(null, result), done);
+    },
+  });
   const lines = rl[Symbol.asyncIterator]();
+  let closed = false;
+  rl.once('close', () => { closed = true; });
   let running = null;
+  let menu = null;
   rl.on('SIGINT', () => {
-    // Ctrl+C cancela o turno em andamento; sem turno, só repete o prompt.
-    if (running) running.abort();
+    if (running) {
+      running.abort();
+      return;
+    }
+    menu = null;
+    if (rl.line) {
+      rl.write(null, { ctrl: true, name: 'e' });
+      rl.write(null, { ctrl: true, name: 'u' });
+    }
+    output.write('\n');
+    rl.prompt(true);
   });
   const manager = new AgentManager();
-  // Cores só com TTY: em pipe a saída fica limpa e determinística.
-  // O layout visual só aparece com TTY: em pipe a saída permanece limpa e
-  // determinística para scripts e testes.
-  const chalk = new Chalk({ level: output.isTTY ? undefined : 0 });
-  const pretty = Boolean(output.isTTY);
+  const chalk = new Chalk({ level: pretty && !process.env.NO_COLOR ? undefined : 0 });
   const say = (line = '') => output.write(line + '\n');
   const accent = chalk.cyan;
-  const answerBlock = (text, label) => {
-    if (!pretty) return say(text);
-    say();
-    say(`  ${accent('◆')} ${chalk.bold(label)}`);
-    for (const line of String(text).trimEnd().split('\n')) {
-      say(`  ${chalk.dim('│')} ${line}`);
-    }
-    say();
+  const view = createChatView({ output, chalk, pretty, interactive, say });
+  const usage = createChatUsage();
+  const heading = (label) => {
+    if (pretty) say();
+    say(pretty ? `  ${accent('──')} ${chalk.bold(label)}` : label);
   };
-  const safeProjectName = basename(cwd)
-    .replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
-    .slice(0, 48) || 'projeto';
-  const renderWelcome = (selected) => {
-    const wide = (output.columns || 80) >= 44;
-    say();
-    if (wide) {
-      say(accent('  █▀█ █▀▄ ▄▀█ █▀▀ █ █ █   █▀█'));
-      say(accent('  █▄█ █▀▄ █▀█ █▄▄ █▄█ █▄▄ █▄█'));
-    } else {
-      say(accent.bold('  ORACULO'));
+  const showMenu = (title, items) => {
+    menu = items;
+    heading(title);
+    for (const [index, [, label]] of items.entries()) {
+      say(`  ${accent(`${index + 1}.`)} ${label}`);
     }
-    say();
-    say(`  ${chalk.bold('Agentes para o seu projeto')}  ${chalk.dim(safeProjectName)}`);
-    say();
-    say(`  ${accent('◆')} ${chalk.bold(selected ?? 'auto')}  ${chalk.dim(selected ? 'agente ativo' : 'escolhe o agente para cada tarefa')}`);
-    say(`  ${chalk.dim('/help')}  ${chalk.dim('ver comandos')}`);
-    say();
+    say(`  ${accent('0.')} Voltar à conversa`);
+    say(chalk.dim('  Digite o número e pressione Enter.'));
+    if (pretty) say();
   };
   const describe = async (name) => {
     try {
@@ -99,6 +156,14 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
   let current = null;
   let turns = 0;
   let config = null;
+  let welcomeVisible = true;
+  let needsSetup = false;
+  let previousTurn;
+  const route = async (task) => {
+    const report = await routeTask(task, { cwd, executableOnly: interactive });
+    const previous = report.fallback && report.candidates.find(({ agent }) => agent === previousTurn?.agent);
+    return previous ? { ...previous, reasons: ['continuando a conversa'] } : report.selected;
+  };
   const hist = [];
   try {
     config = await loadConfig({ cwd });
@@ -109,36 +174,164 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
       say(chalk.bold('Oraculo chat') + ' — comandos: /help, /agents, /agent [nome], /permissions, /worktrees, /sair.');
       say(current ? `Agente: ${chalk.cyan(await describe(current))}` : 'Agente: auto (roteado por mensagem).');
     } else {
-      renderWelcome(current);
+      if (interactive && !current && config.permissions.filesystem !== 'disabled') {
+        needsSetup = await listAgents({ cwd }).then((entries) => entries.length === 0, () => false);
+      }
+      view.welcome(basename(cwd) || 'projeto', current, needsSetup);
     }
 
     // Histórico da sessão anterior; ausência de arquivo é normal na 1ª sessão.
     // Array próprio (ordem cronológica): o readline só registra com TTY.
     hist.push(...((await loadHistory(cwd)) ?? []));
-    rl.history.push(...[...hist].reverse());
+    if (interactive) rl.history.push(...[...hist].reverse());
     for (;;) {
-      const label = current ?? 'auto';
-      if (pretty) output.write(`  ${accent('┃')}  `);
-      else output.write(`oraculo/${label}> `);
+      const label = menu ? 'opção' : (current ?? 'auto');
+      if (pretty) {
+        const prompt = `  ${accent('┃')} ${chalk.bold(label)} ${accent('›')} `;
+        if (interactive && !closed) {
+          rl.setPrompt(prompt);
+          rl.prompt(true);
+        } else if (!interactive) {
+          output.write(prompt);
+        }
+      } else {
+        output.write(`oraculo/${label}> `);
+      }
       const next = await lines.next();
       if (next.done) break;
-      const text = String(next.value ?? '').trim();
+      let text = String(next.value ?? '').trim();
       if (!text) continue;
+      if (menu && /^\d+$/.test(text)) {
+        const choice = Number(text);
+        if (choice === 0) {
+          menu = null;
+          continue;
+        }
+        if (!menu[choice - 1]) {
+          say(chalk.yellow(`Escolha um número de 0 a ${menu.length}.`));
+          continue;
+        }
+        [text] = menu[choice - 1];
+      }
+      menu = null;
       if (['/sair', '/exit', '/quit'].includes(text)) break;
+      if (text === '/menu') {
+        showMenu('Menu de atalhos', SHORTCUTS);
+        continue;
+      }
+      if (text === '/connect') {
+        running = new AbortController();
+        try {
+          const providers = await providerStatuses(running.signal);
+          if (!running.signal.aborted) {
+            showMenu('Conectar provedores', providers.map(({ id, label, status }) =>
+              [`/connect ${id}`, `${label} — ${status}`]));
+          }
+        } finally {
+          running = null;
+        }
+        continue;
+      }
+      if (text.startsWith('/connect ')) {
+        const id = text.slice('/connect '.length).trim().toLowerCase();
+        try {
+          const login = providerLogin(id);
+          if (!login) {
+            say('Uso: /connect [codex|claude|opencode]. Não cole credenciais no chat.');
+          } else if (login.hint) {
+            say(login.hint);
+          } else if (!interactive || closed || input !== process.stdin || output !== process.stdout) {
+            say(`O login de ${login.label} precisa de um terminal interativo: ${id} ${login.args.join(' ')}`);
+          } else {
+            say(`Abrindo login de ${login.label}. Ao concluir ou cancelar, você volta ao Oraculo.`);
+            const wasRaw = input.isRaw;
+            rl.pause();
+            const controller = new AbortController();
+            const cancel = () => controller.abort();
+            process.on('SIGINT', cancel);
+            try {
+              input.setRawMode(false);
+              const result = await launchProviderLogin(id, login, controller.signal);
+              if (result.code === 'ENOENT') say(chalk.yellow(`Instale o CLI ${id} para abrir o login.`));
+              else if (result.exitCode === 0) say('Fluxo concluído. Digite /connect para conferir o status.');
+              else say('Login não concluído. Você voltou ao Oraculo.');
+            } finally {
+              process.off('SIGINT', cancel);
+              if (!closed) {
+                input.setRawMode(wasRaw);
+                rl.resume();
+              }
+            }
+          }
+        } catch (error) {
+          say(chalk.red(`Não foi possível abrir a conexão: ${error.code ?? 'erro de configuração'}.`));
+        }
+        continue;
+      }
+      if (text === '/iniciar') {
+        try {
+          const { created } = await initCommand({ cwd, specialists: true, print: false });
+          needsSetup = false;
+          say(created.length
+            ? 'Perfis instalados. Digite sua tarefa ou abra /escolher.'
+            : 'Os perfis já estão instalados. Digite sua tarefa ou abra /escolher.');
+        } catch (error) {
+          say(chalk.red(`Erro: ${error.message}`));
+        }
+        continue;
+      }
+      if (text === '/uso') {
+        let engine = usage.last?.engine;
+        try {
+          if (current) engine = (await manager.resolveAgent(current, { cwd })).definition?.engine;
+        } catch (error) {
+          say(chalk.red(`Erro: ${error.message}`));
+          continue;
+        }
+        running = new AbortController();
+        try {
+          await usage.refresh(engine, { force: true, cancelSignal: running.signal });
+          if (!running.signal.aborted) view.usage(usage, engine);
+        } finally {
+          running = null;
+        }
+        continue;
+      }
+      if (text === '/escolher') {
+        try {
+          const active = (name) => current === name ? ' (ativo)' : '';
+          const profiles = (await listAgents({ cwd }))
+            .filter(({ name, agent }) => agent && !RESERVED_TARGETS.includes(name))
+            .map(({ name }) => [`/agent ${name}`, name + active(name)]);
+          showMenu('Escolher agente', [
+            ['/agent auto', 'Roteamento automático' + active(null)],
+            ...profiles,
+          ]);
+        } catch (error) {
+          say(chalk.red(`Erro: ${error.message}`));
+        }
+        continue;
+      }
       if (text === '/help' || text === '/ajuda') {
-        say(chalk.cyan('/help') + ' — esta ajuda');
-        say(chalk.cyan('/agents') + ' — lista perfis, engines, modelos e permissões');
-        say(chalk.cyan('/agent [nome]') + ' — mostra o agente atual ou troca de agente');
-        say(chalk.cyan('/agent options') + ' — lista engines e formatos de modelo');
-        say(chalk.cyan('/agent config <nome> [engine|model|effort] [valor]') + ' — consulta ou altera o perfil');
-        say(chalk.cyan('/permissions [agente] [campo] [valor]') + ' — consulta ou altera permissões');
-        say(chalk.cyan('/worktrees') + ' — lista worktrees');
-        say(chalk.cyan('/worktree create <nome> [branch]') + ' — cria uma worktree');
-        say(chalk.cyan('/worktree remove <nome>') + ' — remove uma worktree limpa');
-        say(chalk.cyan('/sair') + ' — encerra (Ctrl+D também encerra)');
+        if (pretty) heading('Comandos do chat');
+        for (const [usage, description] of COMMANDS) say(`${chalk.cyan(usage)} — ${description}`);
         say('Campos: worktree, filesystem, git, git-local, git-remote e knowledge.');
         say('Valores: disabled, read-only, read-write; knowledge aceita project, global ou both.');
         say('Qualquer outra linha é enviada como tarefa ao agente atual.');
+        continue;
+      }
+      if (text === '/rota' || text.startsWith('/rota ')) {
+        const task = text.slice('/rota'.length).trim();
+        if (!task) {
+          say('Uso: /rota <tarefa>');
+          continue;
+        }
+        try {
+          const selected = await route(task);
+          say(`${accent('→')} ${selected.agent} (${selected.role}): ${selected.reasons.join('; ')}`);
+        } catch (error) {
+          say(chalk.red(`Erro: ${error.message}`));
+        }
         continue;
       }
       if (text === '/agents') {
@@ -336,40 +529,61 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         }
         continue;
       }
-      // Spinner só com TTY real dimensionado (com métodos de cursor e
-      // colunas): pty degenerado (0 colunas) trava o ora em loop. Em pipe
-      // ou stream simples a saída fica limpa para scripts/testes.
-      const interactive = Boolean(output.isTTY) && typeof output.cursorTo === 'function' && (output.columns || 0) > 0;
-      const spinner = interactive
-        ? ora({ text: 'Pensando…', stream: output, isEnabled: true, color: 'cyan' }).start()
+      if (needsSetup && auto) {
+        say('O projeto ainda não tem perfis. Digite /iniciar e depois envie a tarefa.');
+        continue;
+      }
+      view.beginTurn(text, welcomeVisible);
+      welcomeVisible = false;
+      const animated = interactive && process.env.TERM !== 'dumb' &&
+        typeof output.cursorTo === 'function' && (output.columns || 0) > 0;
+      const spinner = animated
+        ? ora({
+          text: auto ? 'Selecionando agente…' : `${current} está respondendo…`,
+          stream: output, isEnabled: true, color: chalk.level ? 'cyan' : false,
+          discardStdin: false, indent: 2,
+        }).start()
         : null;
+      running = new AbortController();
+      let target = current;
+      let engine;
       try {
-        let target = current;
         if (auto) {
-          const report = await routeTask(text, { cwd });
-          target = report.selected.agent;
-          const reason = report.selected.reasons.join('; ') || 'padrão';
-          const route = `→ ${target}: ${reason}`;
-          if (spinner) spinner.text = `${target} · ${reason}`;
-          else say(route);
+          const selected = await route(text);
+          target = selected.agent;
+          engine = selected.engine;
+          const reason = selected.reasons.join('; ') || 'padrão';
+          const selection = `→ ${target}: ${reason}`;
+          if (spinner) spinner.text = selection;
+          else say(selection);
         }
-        running = new AbortController();
-        try {
-          const result = await runAgent({ agent: target, prompt: text, cwd, cancelSignal: running.signal });
-          if (spinner) spinner.stop();
-          if (result?.output) answerBlock(result.output, target);
-          if (result?.knowledge?.written?.length) say(chalk.dim('Knowledge: ' + result.knowledge.written.join(', ')));
-          if (result?.knowledge?.errors?.length) say(chalk.yellow('Aviso de knowledge: ' + result.knowledge.errors.join('; ')));
-          hist.push(text);
-        } finally {
-          running = null;
+        if (!engine && pretty) engine = (await manager.resolveAgent(target, { cwd })).definition?.engine;
+        running.signal.throwIfAborted();
+        const result = await runAgent({
+          agent: target, prompt: text, cwd, cancelSignal: running.signal, previousTurn, terminalMarkdown: pretty,
+        });
+        spinner?.stop();
+        if (result?.output) {
+          view.answer(result.output, target);
+          previousTurn = { agent: target, engine: result.engine, model: result.model, task: text, answer: result.output };
         }
+        usage.record(result);
+        if (result?.knowledge?.written?.length) say(chalk.dim('Knowledge: ' + result.knowledge.written.join(', ')));
+        if (result?.knowledge?.errors?.length) say(chalk.yellow('Aviso de knowledge: ' + result.knowledge.errors.join('; ')));
+        hist.push(text);
         turns++;
+        if (interactive) {
+          await usage.refresh(result.engine, { cancelSignal: running.signal });
+          view.footer(usage);
+        }
       } catch (error) {
-        if (spinner) spinner.fail('Falha no turno.');
-        say(chalk.red(`Erro${error.code ? ` (${error.code})` : ''}: ${error.message}`));
+        spinner?.stop();
+        usage.rememberLimits(engine, error.quotas);
+        if (running.signal.aborted) say(chalk.yellow('Turno cancelado.'));
+        else say(chalk.red(`Erro${error.code ? ` (${error.code})` : ''}: ${error.message}`));
       } finally {
-        if (spinner) spinner.stop();
+        spinner?.stop();
+        running = null;
       }
     }
   } finally {

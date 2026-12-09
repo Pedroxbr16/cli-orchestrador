@@ -1,0 +1,11 @@
+name: backend
+description: APIs, regras de negócio, persistência e integrações
+engine: codex
+role: backend
+skills: [backend, api, sql, persistencia, integracoes]
+knowledge: [global/especialidades/backend.md]
+permissions:
+  filesystem: read-only
+  gitLocal: read-only
+  gitRemote: disabled
+prompt: ./prompt.md

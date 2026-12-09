@@ -75,10 +75,10 @@ test('CLI: versão, ajuda, agentes explícitos, default e erros', async (t) => {
   const run = (args) => exec(process.execPath, [cli, ...args], options);
   assert.match((await run(['--version'])).stdout, /0\.1\.0/);
   assert.match((await run(['--help'])).stdout, /ask/);
-  await assert.rejects(run(['ask', 'teste padrão']), /OpenCode: integração segura ainda indisponível/);
+  await assert.rejects(run(['ask', 'teste padrão']), /OpenCode: escrita ainda indisponível/);
   await writeFile(join(cwd, 'oraculo.config.json'), '{"agents":{"default":"codex"}}');
   await assert.rejects(run(['ask', 'teste padrão']), /Codex: escrita ainda indisponível/);
-  await assert.rejects(run(['ask', 'opencode', 'responda', 'teste']), /OpenCode: integração segura ainda indisponível/);
+  await assert.rejects(run(['ask', 'opencode', 'responda', 'teste']), /OpenCode: escrita ainda indisponível/);
   await assert.rejects(run(['ask', 'inexistente', 'teste']), /não encontrado/);
   await assert.rejects(run(['ask', '   ']), /prompt não pode estar vazio/);
   await assert.rejects(run(['ask']), /missing required argument/);

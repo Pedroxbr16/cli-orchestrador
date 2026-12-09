@@ -12,12 +12,26 @@ const exec = promisify(execFile);
 const cli = resolve('src/cli.js');
 
 const FAKE = `#!/bin/sh
+if [ "$1" = login ]; then
+  [ "$2" = status ] && exit 0
+  exit 1
+fi
+if [ "$1" = app-server ]; then
+  read -r hello
+  printf '%s\\n' '{"id":0,"result":{}}'
+  read -r initialized
+  read -r request
+  printf '%s\\n' '{"id":1,"result":{"rateLimits":{"primary":{"usedPercent":22,"windowDurationMins":300,"resetsAt":4102444800}}}}'
+  exit 0
+fi
 out=""; prev="";
 for a in "$@"; do
   if [ "$prev" = "-o" ]; then out="$a"; fi
   prev="$a";
 done
-printf 'resposta simulada\\n' > "$out"
+printf 'resposta simulada\\n\\n| Item | Estado |\\n| --- | --- |\\n| Testes | OK |\\n' > "$out"
+case "$prev" in *"TURNO ANTERIOR DESTE CHAT"*) printf '\\nRetomou o turno anterior.\\n' >> "$out";; esac
+printf '%s\\n' '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":70,"output_tokens":20}}'
 exit 0
 `;
 
@@ -75,6 +89,36 @@ test('chat ignora vazio, ajuda, troca de agente e segue após erro', async (t) =
   assert.match(text(), /não encontrado ou inválido/);
   assert.match(text(), /Agente: bloqueado/);
   assert.match(text(), /AGENT_POLICY_UNSUPPORTED/);
+});
+
+test('/connect lista provedores e preserva o login interativo em saída por pipe', async (t) => {
+  const cwd = await repository(t);
+  const { input, output, text } = session(['/connect', '1', '/connect desconhecido', '/sair']);
+  const result = await chatCommand({ cwd, input, output });
+  assert.equal(result.turns, 0);
+  assert.match(text(), /OpenAI · Codex — Login confirmado pelo CLI/);
+  assert.match(text(), /Anthropic · Claude Code/);
+  assert.match(text(), /OpenCode V2/);
+  assert.match(text(), /terminal interativo: codex login/);
+  assert.match(text(), /Uso: \/connect \[codex\|claude\|opencode\]/);
+});
+
+test('chat permite navegar pelo menu e trocar de perfil sem enviar as opções ao agente', async (t) => {
+  const cwd = await repository(t);
+  const { input, output, text } = session([
+    '/menu', '99', '1', '3', '/agent', '/rota revisar possíveis regressões',
+    '/escolher', '1', '/agent',
+    '/menu', '0', '/agent', '/sair',
+  ]);
+  const result = await chatCommand({ cwd, input, output });
+  assert.equal(result.turns, 0);
+  assert.match(text(), /Menu de atalhos/);
+  assert.match(text(), /Escolha um número de 0 a 8/);
+  assert.match(text(), /1\. Roteamento automático \(ativo\)/);
+  assert.match(text(), /3\. revisor/);
+  assert.match(text(), /Agente atual: revisor/);
+  assert.match(text(), /→ revisor \(reviewer\): intenção/);
+  assert.match(text(), /Agente atual: auto/);
 });
 
 test('chat --auto roteia cada mensagem sem executar escrita', async (t) => {
@@ -183,12 +227,42 @@ test('com TTY o visual usa marca, prompt limpo e resposta identificada pelo agen
   assert.match(text, /█▀█ █▀▄/);
   assert.match(text, /Agentes para o seu projeto/);
   assert.match(text, /◆ revisor\s+agente ativo/);
-  assert.match(text, /┃/);
+  assert.match(text, /┃ revisor ›/);
   assert.match(text, /◆ revisor[\s\S]*│ resposta simulada/);
+  assert.match(text, /┌─+┬─+┐/);
+  assert.match(text, /│ Testes\s+│ OK\s+│/);
   assert.equal(text.includes('interactive chat'), false);
   assert.equal(text.includes('/agents · /agent'), false);
   assert.equal(text.includes('oraculo/revisor>'), false);
   assert.equal(text.includes('codex'), false);
+});
+
+test('TTY troca o banner pela conversa e mostra tokens reais e cota no painel', async (t) => {
+  const cwd = await repository(t);
+  const previousTerm = process.env.TERM;
+  process.env.TERM = 'xterm';
+  t.after(() => {
+    if (previousTerm === undefined) delete process.env.TERM;
+    else process.env.TERM = previousTerm;
+  });
+  const terminal = session(['/help', 'revise sample.txt', 'detalhe a resposta', '/uso', '/sair']);
+  terminal.input.isTTY = true;
+  terminal.output.isTTY = true;
+  terminal.output.columns = 80;
+  let clears = 0;
+  terminal.output.clearScreenDown = () => { clears++; return true; };
+  terminal.output.cursorTo = () => true;
+  terminal.output.clearLine = () => true;
+  terminal.output.moveCursor = () => true;
+  const result = await chatCommand({ cwd, input: terminal.input, output: terminal.output });
+  assert.equal(result.turns, 2);
+  assert.equal(clears, 1);
+  assert.match(terminal.text(), /Você  revise sample\.txt/);
+  assert.match(terminal.text(), /120 tokens no turno/);
+  assert.match(terminal.text(), /240 tokens na sessão/);
+  assert.match(terminal.text(), /Cota: 78% livre/);
+  assert.match(terminal.text(), /Retomou o turno anterior/);
+  assert.match(terminal.text(), /Codex · 5 h\s+│ 78%/);
 });
 
 

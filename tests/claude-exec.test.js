@@ -18,11 +18,14 @@ import { assertAgentExecution } from '../src/permissions/permission-manager.js';
 const exec = promisify(execFile);
 
 const FAKE_CLEAN = `#!/bin/sh
-printf 'resposta simulada\\n'
+printf '%s\\n' \\
+  '{"type":"assistant","message":{"model":"claude-test","usage":{"input_tokens":50,"cache_read_input_tokens":10,"output_tokens":5}}}' \\
+  '{"type":"rate_limit_event","rate_limit_info":{"utilization":0.25,"rateLimitType":"five_hour"}}' \\
+  '{"type":"result","is_error":false,"result":"resposta simulada","usage":{"input_tokens":100,"cache_read_input_tokens":20,"cache_creation_input_tokens":5,"output_tokens":30},"modelUsage":{"claude-test":{"contextWindow":200000}}}'
 `;
 const FAKE_DIRTY = `#!/bin/sh
 touch prova-de-escrita.txt
-printf 'resposta simulada\\n'
+printf '%s\\n' '{"type":"result","is_error":false,"result":"resposta simulada"}'
 `;
 
 async function repository(t) {
@@ -66,7 +69,7 @@ function context() {
 test('argv do Claude Code força plan mode e bloqueia ferramentas com efeitos', () => {
   const args = buildClaudeArgs({ prompt: 'revise', model: 'sonnet' });
   assert.deepEqual(args.slice(0, 7), [
-    '--print', '--output-format', 'text', '--permission-mode', 'plan', '--max-turns', '8',
+    '--print', '--output-format', 'stream-json', '--permission-mode', 'plan', '--max-turns', '8',
   ]);
   assert.equal(args[args.indexOf('--model') + 1], 'sonnet');
   assert.deepEqual(args.slice(-2), ['--', 'revise']);
@@ -129,6 +132,8 @@ test('execução simulada usa worktree, devolve resposta, limpa e audita', async
   assert.equal(result.success, true);
   assert.equal(result.output, 'resposta simulada');
   assert.equal(result.engine, 'claude');
+  assert.deepEqual(result.usage, { input: 125, output: 30, cachedInput: 20, context: { used: 65, limit: 200000 } });
+  assert.equal(result.quotas[0].remaining, 75);
   assert.equal(result.sandbox, 'plan');
   assert.equal(result.cleaned, true);
   assert.equal((await listWorktrees({ cwd })).length, 1);

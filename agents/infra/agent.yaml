@@ -1,0 +1,11 @@
+name: infra
+description: Build, CI/CD, infraestrutura como código e operação
+engine: codex
+role: infra
+skills: [infra, devops, docker, kubernetes, terraform, ci-cd, observabilidade]
+knowledge: [global/especialidades/infra.md]
+permissions:
+  filesystem: read-only
+  gitLocal: read-only
+  gitRemote: disabled
+prompt: ./prompt.md

@@ -1,11 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAgent } from '../src/agents/agent-loader.js';
 import { routeTask } from '../src/orchestrator/router.js';
 import { askCommand } from '../src/commands/ask.js';
+import { initCommand } from '../src/commands/init.js';
+import { prepareAgentRun } from '../src/agents/agent-runner.js';
 
 async function fixture(t) {
   const cwd = await mkdtemp(join(tmpdir(), 'oraculo-router-'));
@@ -33,4 +35,28 @@ test('fallback e profiles inválidos não geram escolha silenciosa incorreta', a
   assert.equal(report.ignored[0].name, 'security');
   await assert.rejects(askCommand({ prompt: 'implementar endpoint', auto: true, cwd }), { code: 'AGENT_POLICY_UNSUPPORTED' });
   await assert.rejects(askCommand({ agent: 'backend', prompt: 'teste', auto: true, cwd }), /sem agent explícito/);
+});
+
+test('init instala os especialistas e o router reconhece tarefas de cada área', async (t) => {
+  const cwd = await fixture(t);
+  const config = join(cwd, 'agents/backend/agent.yaml');
+  const custom = 'name: backend\ndescription: perfil existente\nengine: codex\nrole: backend\n';
+  await writeFile(config, custom);
+  const dry = await initCommand({ cwd, specialists: true, dryRun: true });
+  assert.ok(dry.existing.includes('agents/backend/agent.yaml'));
+  assert.ok(dry.created.includes('knowledge/global/especialidades/frontend.md'));
+
+  await initCommand({ cwd, specialists: true });
+  const repeat = await initCommand({ cwd, specialists: true });
+  assert.deepEqual(repeat.created, []);
+  assert.equal(await readFile(config, 'utf8'), custom);
+  assert.equal((await routeTask('Refinar layout do front-end', { cwd })).selected.agent, 'frontend');
+  assert.equal((await routeTask('Implementar endpoint para relatórios', { cwd })).selected.agent, 'backend');
+  assert.equal((await routeTask('Ajustar CI/CD e rollback', { cwd })).selected.agent, 'infra');
+  assert.equal((await routeTask('Pesquisar capitais', { cwd })).fallback, true);
+
+  const { context } = await prepareAgentRun({ agent: 'frontend', prompt: 'Acessibilidade da interface', cwd });
+  assert.match(context.instructions, /gradiente com moderação/);
+  assert.ok(context.knowledge.snippets.some(({ id, text }) =>
+    id === 'global/especialidades/frontend.md' && text.includes('https://www.w3.org/')));
 });

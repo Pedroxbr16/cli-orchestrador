@@ -1,41 +1,96 @@
 # Oraculo
 
-CLI local em JavaScript/ESM para orquestrar agentes de desenvolvimento.
-As Fases 1 a 5 e 8 a 11 estão implementadas: configuração, doctor, Git Guard, agents personalizados, Knowledge Base, Router, Worktrees, execução Codex somente leitura, modelo por agente e chat interativo.
+Chat de terminal para trabalhar com agentes de desenvolvimento. Abra
+`oraculo` na raiz do seu projeto, descreva o que quer fazer e continue a
+conversa ali. O modo automático escolhe um perfil pelo assunto. As
+respostas podem trazer tabelas, listas, blocos de código e diffs.
 
-**Estado atual do ask:** na Fase 10, apenas perfis Codex com permissões
-efetivas read-only executam (sandbox somente leitura, ver seção Fase 10).
-OpenCode continua bloqueado e Codex com escrita continua recusado, por decisão
-de segurança do projeto: os adapters ainda não mediam todas as ferramentas
-desses fluxos. A integração segura completa é necessária para liberá-los.
+O Oraculo usa **OpenAI via Codex**, **Anthropic via Claude Code** e
+**OpenCode V2 via API de texto**. Os agentes podem analisar, planejar e
+propor mudanças; a execução atual é **somente leitura**, sem aplicar
+edições ao projeto.
 
 ## Instalação
 
-No Linux/WSL, com Node 24 e npm:
+No Linux/WSL, com Node 24+, npm e Git, rode na pasta do Oraculo:
 
 ```bash
-npm install
+npm ci
 npm link
-oraculo --help
+oraculo
 ```
+
+Sem `npm link`, use `npm run dev` na pasta do Oraculo. Para analisar
+um projeto pelo Codex ou pelo Claude Code, use a raiz de um repositório Git
+com pelo menos um commit e autentique o CLI do provedor.
+
+## Primeiro uso no chat
+
+1. Abra `oraculo`. Se o projeto ainda não tiver perfis, digite `/iniciar` para
+   instalar `frontend`, `backend`, `infra` e suas referências. Os três usam
+   Codex por padrão. A instalação preserva arquivos existentes.
+2. Digite algo como `Compare duas formas de organizar o layout do dashboard`
+   e pressione Enter. O banner some ao enviar a primeira tarefa, e o
+   chat mostra o perfil que respondeu.
+3. Continue com uma pergunta de acompanhamento, por exemplo `Agora mostre
+   a ideia em uma tabela`. O turno anterior é enviado como referência
+   quando o perfil, engine e modelo continuam os mesmos.
+
+| No chat | O que faz |
+| --- | --- |
+| `/menu` | Abre o menu de atalhos |
+| `/connect` | Mostra o status e abre o login oficial dos provedores |
+| `/escolher` | Fixa um perfil ou volta ao modo automático |
+| `/uso` | Mostra tokens, janela de contexto e cota, quando disponíveis |
+| `/agent config <perfil>` | Consulta engine, modelo e esforço do perfil |
+| `/sair` | Encerra o chat |
+| Tab / ↑ / Ctrl+C | Autocompleta, recupera entradas e cancela o turno |
+
+`ask` e `route` permanecem disponíveis para scripts. No chat, apenas digite
+a tarefa; `/rota <tarefa>` é opcional e explica a seleção sem usar um modelo.
+Para trocar o provedor de um perfil no chat, use, por exemplo,
+`/agent config backend engine claude` e depois `/agent config backend model sonnet`.
+
+### Conectar provedores pelo chat
+
+Abra `/connect` e escolha uma opção, ou use `/connect codex`,
+`/connect claude` ou `/connect opencode`. O Oraculo consulta o status sem
+enviar tarefas. Selecionar um provedor entrega temporariamente o terminal
+ao login oficial; ao fechar o login, você volta à mesma conversa.
+
+| Provedor | Fluxo |
+| --- | --- |
+| OpenAI via Codex | Abre `codex login` e verifica com `codex login status`. |
+| Anthropic via Claude Code | Abre `claude auth login` e verifica com `claude auth status`. |
+| OpenCode V2 | Conecta provedores do servidor V2 já [configurado](#conectar-opencode-v2) pelo seletor oficial `opencode auth login`. O status verifica o acesso à API, não o login de cada provedor interno. |
+
+Instale o CLI correspondente antes de iniciar o login. As credenciais ficam
+com o provedor; não cole chaves nem códigos de autorização no prompt do Oraculo.
+Conectar uma conta não muda o perfil ativo. Use `/escolher` ou
+`/agent config <perfil> engine <codex|claude|opencode>` para selecionar o engine.
+
+### Tokens, contexto e limites
+
+- **Tokens**: entrada e saída reportadas pelo engine. O total da sessão soma
+  os turnos medidos e indica quando a cobertura é parcial.
+- **Contexto**: espaço restante na janela do modelo durante o último turno
+  medido. O Claude Code fornece essa informação; `codex exec --json` informa
+  os tokens do turno, mas não a ocupação da janela. Uma janela não informada
+  aparece sem estimativa.
+- **Cota da conta**: porcentagem restante e renovação quando conhecidas.
+  O Codex consulta os limites do login ChatGPT; o Claude Code usa eventos
+  de limite do turno; o OpenCode consulta os limites Go e orçamentos
+  Console do workspace. A API de texto do OpenCode V2 não informa tokens
+  usados por turno. `/uso` atualiza os limites consultáveis sem gerar uma
+  resposta de IA. Limites ausentes aparecem como não informados.
+
+Para preparar projetos por script, `oraculo init --specialists --dry-run`
+mostra os arquivos que seriam criados; remova `--dry-run` para instalar.
+O `init` sem `--specialists` cria apenas a estrutura base.
 
 > Migração de `maestro`: renomeie `maestro.config.json` para
-> `oraculo.config.json` e `.maestro/` para `.oraculo/`, rode `npm link`
-> de novo (o binário antigo `maestro` pode ser removido com
-> `npm unlink -g maestro`) e use `oraculo` nos comandos abaixo.
-
-Em projeto novo, crie a estrutura base (sem sobrescrever nada existente):
-
-```bash
-oraculo init
-oraculo init --dry-run
-```
-
-`init` gera `oraculo.config.json` (defaults), `agents/`,
-`knowledge/global/`, `knowledge/projects/` e `.oraculo/` (sessions, memory,
-cache, logs, tasks). O que já existe é apenas relatado em `existing`;
-symlinks ou arquivos no lugar de pastas recusam a operação. Exige filesystem
-em read-write. `--dry-run` mostra `created` sem criar nada.
+> `oraculo.config.json` e `.maestro/` para `.oraculo/` e rode `npm link`
+> novamente. O binário antigo pode ser removido com `npm unlink -g maestro`.
 
 ## Diagnóstico
 
@@ -118,7 +173,7 @@ explícita. Para tags, use o destino completo `refs/tags/nome`.
   não são suportados. Configure e execute na raiz.
 - O executor usa o Git instalado no PATH e confia no sistema local. Não é um
   sandbox para código arbitrário nem protege contra alterações concorrentes
-  feitas fora do Oraculo. Por isso os agentes externos permanecem bloqueados.
+  feitas fora do Oraculo.
 - Timeout e Ctrl+C encerram o processo; no Linux/WSL, o grupo de subprocessos
   também é encerrado em falhas. A execução retorna stdout, stderr, exitCode e
   duração. Não há persistência de comandos, prompts ou credenciais em logs.
@@ -323,16 +378,15 @@ herdam o projeto. Proteções de Git e timeout continuam sendo os do projeto.
 
 Para usar um perfil como padrão, configure `"agents": { "default": "backend-developer" }`.
 `ask "tarefa"`, `ask backend-developer "tarefa"` e `agent run` resolvem
-o mesmo perfil. **A execução só é liberada para perfis Codex ou Claude Code read-only;
-OpenCode e qualquer perfil com escrita continuam bloqueados antes do engine.**
+o perfil. Perfis com escrita efetiva são bloqueados antes da execução.
 Criar um perfil não contorna a política estabelecida na Fase 3.
 
 O contexto preparado mantém instruções, tarefa, skills e permissões separadas.
 As fontes declaradas em knowledge são recuperadas conforme a Fase 5 abaixo.
 
-Perfis iniciais neste repositório: `architect`, `developer`, `reviewer`
-e `security`. Revisão, arquitetura e segurança usam permissões de leitura;
-todos mantêm Git remoto desabilitado.
+Além de `architect`, `developer`, `reviewer` e `security`, este repositório
+inclui `frontend`, `backend` e `infra`. As instruções ficam nos `prompt.md`
+de cada perfil; as referências iniciais ficam em `knowledge/global/especialidades/`.
 
 
 ## Knowledge Base (Fase 5)
@@ -400,9 +454,8 @@ definição; use `agent context` para verificar a recuperação.
 
 Foram incluídos documentos iniciais em `global/coding-standards.md` e
 `projects/cli-orquestror/architecture.md`. A importação de PDFs, URLs,
-embeddings e bancos vetoriais permanece fora desta fase. `ask` e `agent run`
-para OpenCode e para perfis com escrita continuam bloqueados; Codex e Claude
-Code read-only executam pelos adapters seguros.
+embeddings e bancos vetoriais permanece fora desta fase. Links nos
+documentos são referências; a recuperação de knowledge não abre as URLs.
 
 ### Escrita automática pelos agents
 
@@ -426,7 +479,7 @@ conteúdo malformado, controles binários, documentos acima dos limites e
 symlinks são recusados. Segredos óbvios são redigidos, conteúdo idêntico é
 deduplicado e a auditoria registra apenas os IDs gravados, nunca o conteúdo.
 
-Os perfis iniciais usam `knowledgeWrite: both`. Altere pelo CLI com
+Os especialistas vêm com escrita automática desabilitada. Altere pelo CLI com
 `oraculo agent permissions <nome> --knowledge <scope>` ou no chat com
 `/permissions <nome> knowledge <scope>`.
 ## Router (Fase 8)
@@ -457,13 +510,11 @@ Regras de pontuação, aplicadas após a filtragem por skills obrigatórias:
 | cada skill obrigatória | +10 | `skills solicitadas: ...` |
 | cada skill do perfil mencionada na tarefa | +5 | `skills mencionadas: ...` |
 | cada termo de intenção compatível com o `role` | +3 | `intenção compatível com <role>: ...` |
+| cada termo de `frontend`, `backend` ou `infra` compatível com o `role` | +7 | `intenção compatível com <role>: ...` |
 
-A detecção de intenção é por prefixo de palavras, sem consulta semântica nem
-IA: a tarefa e as skills são normalizadas (caixa baixa, sem acentos) e cada
-palavra da tarefa é comparada com os termos do `role` (`architect`,
-`developer`, `reviewer`, `security`). Exemplos: `autentic`/`ldap` selecionam
-`security`; `implement`/`endpoint` selecionam `developer`;
-`revis`/`regress` selecionam `reviewer`.
+A detecção é local e ignora caixa e acentos. Usa palavras e expressões
+inteiras para skills e especialidades (por exemplo, `design system`,
+`banco de dados` e `CI/CD`) e prefixos para as intenções gerais.
 
 O desempate é determinístico: maior `score` primeiro, depois nome do agent em
 ordem alfabética. Se o melhor `score` for zero, `selected` usa
@@ -472,17 +523,12 @@ ordem alfabética. Se o melhor `score` for zero, `selected` usa
 inválidos são ignorados e reportados em `ignored` como `{ name, error }`,
 sem escolha silenciosa incorreta.
 
-`ask --auto "tarefa"` usa o mesmo roteamento para escolher o perfil e em
-seguida chama o fluxo normal de execução, que termina com
-`AGENT_POLICY_UNSUPPORTED` antes de iniciar qualquer engine. As permissões do
-projeto continuam respeitadas: `route` exige leitura do filesystem para carregar
-configuração e perfis; `ask --auto` passa ainda pela validação de prompt,
-permissões do agent e pelo bloqueio da Fase 3.
+`ask --auto "tarefa"` usa a mesma seleção e passa pelas permissões normais
+do perfil. No chat, `/rota <tarefa>` mostra a seleção sem executá-la.
 
 Limitações: a classificação por palavras-chave não entende sinônimos fora da
 lista, contexto do repositório ou histórico; empates entre intenções são
-resolvidos pelo placar e pela ordem alfabética, não por relevância real.
-Engines continuam bloqueados.
+resolvidos pelo placar e pela ordem alfabética.
 
 ## Worktrees (Fase 9)
 
@@ -500,8 +546,6 @@ seu próprio diretório e branch, em vez de dois agents modificarem a mesma
 árvore. Nenhum comando desta fase executa engines e nenhum inicia subprocessos
 Codex ou OpenCode; apenas o binário `git` é invocado, com os mesmos
 endurecimentos do Git Guard (sem shell, sem hooks, sem credential helpers).
-`ask`, `agent run` e `pipeline` sem `--dry-run` continuam bloqueados com
-`AGENT_POLICY_UNSUPPORTED`.
 
 `list` mostra as worktrees registradas em JSON (`path`, `head`, `branch`,
 `bare`, `detached`), incluindo o checkout principal. Exige leitura do
@@ -517,9 +561,8 @@ criar ou remover nada.
 `plan "tarefa" [--file pipeline]` é planejamento puro: combina os steps do
 pipeline com um worktree por etapa (`worktrees/<agent>-<índice>`, determinístico
 e sem colisões mesmo quando o mesmo agent aparece em várias etapas), sem criar
-diretórios, branches ou processos. A saída traz `execution:
-blocked-until-secure-engine` para execuções com escrita; Codex e Claude Code somente leitura
-executa via `ask` desde a Fase 10 (seção abaixo).
+diretórios, branches ou processos. Para consultar os bloqueios de execução
+de cada etapa, use `pipeline --dry-run`.
 
 Regras e limites: nomes usam letras minúsculas, números e hífens, começando com
 letra (até 64 caracteres); branches seguem a validação de referências do Git
@@ -540,12 +583,10 @@ oraculo ask --auto "revisar possíveis regressões"
 oraculo agent run leitor "liste os módulos"
 ```
 
-`ask`, `ask --auto` e `agent run` executam quando o perfil resolvido usa
-**codex** ou **claude** com permissões efetivas **read-only** (filesystem e Git
-local). A resposta do motor é impressa em texto. OpenCode, perfis com escrita e
-`pipeline` sem `--dry-run` continuam recusados com
-`AGENT_POLICY_UNSUPPORTED` antes de iniciar o engine. `agent show` indica
-`execution: read-only` para perfis executáveis e `blocked` para os demais.
+Para **codex** ou **claude**, `ask`, `ask --auto` e `agent run` exigem
+permissões efetivas `read-only` para filesystem e Git local. `agent show`
+indica `execution: read-only` quando o perfil passa pela política e
+`blocked` caso contrário.
 
 Cada execução cria uma worktree efêmera `worktrees/<agent>-ask-<id>` (branch
 nova `wt/<agent>-ask-<id>`) e chama:
@@ -578,20 +619,14 @@ limitada a 32 KiB. Cada execução anexa uma linha a
 duração, status, limpeza) — nunca prompt, resposta, tokens ou credenciais. O
 Oraculo reaproveita a autenticação existente do engine sem injetar chaves.
 
-Para executar nesta fase, o perfil precisa de `engine: codex` com
-`filesystem: read-only` e `gitLocal: read-only` (crie com `oraculo agent
-create <nome> --engine codex` e ajuste o YAML). Nenhum perfil inicial deste
-repositório combina codex + read-only, então `ask` nos perfis iniciais segue
-bloqueado; a Fase 10 foi validada com perfil temporário e motor simulado nos
-testes, além de execução real supervisionada.
+Instale e autentique o Codex CLI conforme a
+[documentação oficial](https://developers.openai.com/codex/cli/).
 
 Limitações honestas: o sandbox é o do Codex (delegado, não reimplementado);
 saída de rede do sandbox read-only e exfiltração via resposta não são
 bloqueadas — não use em repositórios sensíveis sem isolamento de rede externo.
 Conteúdo do repositório e da knowledge é tratado como dado não confiável no
 prompt, mas a garantia real é o sandbox + a pós-verificação, nunca o texto.
-Escrita, OpenCode e pipelines com execução seguem para fases futuras, sem
-reativar adapter sem enforcement.
 
 ## Adapter Claude Code somente leitura
 
@@ -599,7 +634,7 @@ Use `engine: claude` em um perfil com `filesystem: read-only` e
 `gitLocal: read-only`. O adapter executa o CLI na worktree efêmera com:
 
 ```text
-claude --print --output-format text --permission-mode plan --max-turns 8
+claude --print --output-format stream-json --permission-mode plan --max-turns 8 --verbose
   --disallowedTools Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,Agent,mcp__*
   --model <modelo-opcional> -- "<tarefa + instruções + referências>"
 ```
@@ -635,6 +670,63 @@ permissions:
 Os testes usam um executável Claude simulado, sem rede, login ou consumo de
 quota, e verificam sucesso, limpeza, falhas tipadas e detecção de escrita.
 
+## Conectar OpenCode V2
+
+Conecte os provedores no OpenCode com `/connect`, conforme a
+[documentação do OpenCode](https://opencode.ai/docs/). Aponte o Oraculo para
+um servidor V2 que já tenha os provedores configurados. Para um servidor local:
+
+```bash
+# No terminal do servidor (com OPENCODE_PASSWORD definido):
+opencode serve --hostname 127.0.0.1 --port 4096
+
+# No terminal do Oraculo:
+export ORACULO_OPENCODE_URL=http://127.0.0.1:4096
+read -rs -p 'Senha do servidor OpenCode: ' ORACULO_OPENCODE_PASSWORD
+export ORACULO_OPENCODE_PASSWORD
+oraculo
+```
+
+No chat, digite `/agent config frontend engine opencode`, selecione o perfil
+com `/agent frontend` e escreva sua tarefa. Para escolher um modelo específico,
+use `/agent config frontend model provedor/modelo`. O cliente usa Basic
+com a senha do servidor (`ORACULO_OPENCODE_PASSWORD` ou `OPENCODE_PASSWORD`).
+Se você usa um gateway com Bearer, configure `ORACULO_OPENCODE_TOKEN` em vez
+da senha. URLs remotas precisam usar HTTPS.
+
+O adapter usa a [geração de texto sem sessão](https://opencode.ai/docs/build/api/#tag-generate).
+Envia tarefa, instruções e trechos de contexto ao servidor configurado. Ele
+não abre sessões com ferramentas nem dá ao modelo acesso ao checkout,
+terminal ou navegador. Para inspeção local de código, use Codex ou Claude Code.
+A disponibilidade de pesquisa externa depende das ferramentas do engine.
+
+## Pipelines do harness
+
+Crie um YAML no projeto combinando perfis de leitura. O `input` de uma etapa
+referencia o `output` de uma etapa anterior:
+
+```yaml
+name: proposta-dashboard
+steps:
+  - agent: frontend
+    output: proposta
+  - agent: backend
+    input: proposta
+    output: impactos
+```
+
+```bash
+oraculo pipeline "Planejar o dashboard" --file proposta.yaml --dry-run
+oraculo pipeline "Planejar o dashboard" --file proposta.yaml
+oraculo sessions list
+```
+
+O harness valida todas as etapas antes de iniciar, executa em sequência,
+interrompe no primeiro erro e repassa a saída anterior como referência.
+As respostas saem no resultado; só metadados são gravados em `.oraculo/sessions/`.
+Ctrl+C cancela o pipeline. O pipeline padrão pode incluir perfis de escrita;
+para execução use um YAML com perfis compatíveis.
+
 ## Modelo, esforço e chat interativo (Fase 11)
 
 Cada perfil define **quem executa, com qual modelo e em qual esforço**:
@@ -659,10 +751,8 @@ role: developer
 
 `route` inclui `model` e `reasoningEffort` em `selected` e
 `candidates`; `agent show` exibe ambos. O Codex recebe `-m <model>` e
-`model_reasoning_effort`; o Claude Code recebe `--model <model>`. Para
-OpenCode, modelo e esforço ficam registrados no perfil e correspondem a
-`--model` e `--variant` quando a integração segura de escrita estiver
-disponível.
+`model_reasoning_effort`; o Claude Code recebe `--model <model>`. O OpenCode
+recebe o par `provedor/modelo`; `reasoningEffort` é aplicado apenas no Codex.
 
 ```bash
 oraculo
@@ -670,40 +760,47 @@ oraculo chat
 oraculo chat arquiteto
 ```
 
-Executar somente `oraculo` abre o chat diretamente. Sem agente explícito, cada
-mensagem é roteada para um perfil definido em `agents/`. A interface mostra
-apenas o nome do perfil (`→ agente: motivos`); engine e modelo aparecem
-somente nos comandos administrativos `/agents` e `/agent config`. Nomes crus de engine, como `codex`, `claude` e
+Executar somente `oraculo` abre o chat diretamente. No terminal, o modo
+automático considera os perfis de `agents/` que passam pela política de
+execução; perfil, engine e modelo aparecem no chat conforme são conhecidos.
+Nomes crus de engine, como `codex`, `claude` e
 `opencode`, não são aceitos por `/agent` nem por `oraculo chat <nome>`.
 
-Comandos: `/help`, `/agents`, `/agent [nome]`, `/agent auto`,
+Digite `/menu` para abrir os atalhos ou `/escolher` para listar os perfis.
+Nos menus, digite o número da opção e pressione Enter; `0` volta à conversa.
+No terminal, Tab completa comandos e nomes de perfis (por exemplo, após
+`/agent `), e ↑ recupera mensagens anteriores.
+
+Comandos: `/help`, `/uso`, `/iniciar`, `/rota <tarefa>`, `/agents`, `/agent [nome]`, `/agent auto`,
 `/agent options`, `/agent config`, `/permissions`, `/worktrees`,
 `/worktree create/remove` e `/sair`
 (Ctrl+D também encerra); Ctrl+C cancela o turno em andamento sem sair. Linha vazia é ignorada; erro de um turno
 não encerra a sessão. Entrada por pipe funciona (processa até EOF):
 `echo "revise X" | oraculo chat revisor`.
 
-O chat usa exatamente o funil do `ask` — mesmas permissões, mesmo bloqueio,
-mesma auditoria — então as mesmas regras valem por turno: perfis Codex e Claude
-Code read-only executam; OpenCode e escrita recusam com
-`AGENT_POLICY_UNSUPPORTED`. Sem persistência de histórico entre sessões.
+O chat usa as mesmas permissões e auditoria do `ask`. Perfis Codex e Claude Code
+read-only e perfis OpenCode de texto executam; escrita é recusada com
+`AGENT_POLICY_UNSUPPORTED`.
 
-Com TTY, cada turno mostra spinner azul (`ora`) e cores (`chalk`); em pipe a saída
-é texto puro e determinístico. A sessão usa uma abertura compacta inspirada no
-OpenCode, prompt com barra `┃` e respostas identificadas pelo perfil:
+Com TTY, cada turno mostra andamento e renderiza Markdown com tabelas
+adaptadas à largura do terminal. Em pipe a resposta preserva o texto
+original. O prompt mostra o perfil ativo ou `auto`. Depois do primeiro
+envio, o banner de abertura dá lugar à primeira tarefa:
 
 ```text
-  █▀█ █▀▄ ▄▀█ █▀▀ █ █ █   █▀█
-  █▄█ █▀▄ █▀█ █▄▄ █▄█ █▄▄ █▄█
-
-  Agentes para o seu projeto  meu-projeto
-  ◆ auto  escolhe o agente para cada tarefa
-  /help  ver comandos
-
-  ┃  revise o projeto
+  › Você  Revise o projeto
 
   ◆ revisor
-  │ O Oraculo responde aqui.
+  │ ┌─────────────┬────────────┐
+  │ │ Item        │ Resultado  │
+  │ ├─────────────┼────────────┤
+  │ │ Testes      │ 2 cenários │
+  │ └─────────────┴────────────┘
+
+  ─ codex · 1.200 tokens no turno
+  ─ 1.200 tokens na sessão
+  ─ Cota: 78% livre no limite mais usado  ·  /uso detalhes
+  ┃ auto ›
 ```
 
 O histórico das tarefas vai para
@@ -711,6 +808,27 @@ O histórico das tarefas vai para
 seguinte para recall com `↑`; comandos `/` não são persistidos. Persistência
 respeita o filesystem do projeto (read-only só avisa) e nunca interrompe a
 sessão. Ctrl+C cancela o turno sem sair.
+
+## Empacotar para npm
+
+O manifesto inclui o executável `oraculo`, o código de execução e os modelos
+e referências usados pelo `/iniciar`. Antes de publicar, confira o conteúdo
+e teste uma instalação do tarball:
+
+```bash
+npm ci
+npm test
+npm pack --dry-run
+npm pack
+npm install -g ./oraculo-0.1.0.tgz
+oraculo
+```
+
+O nome `oraculo` já está registrado no npm. Para publicar este projeto,
+escolha um nome disponível ou um escopo seu (por exemplo, `@seu-escopo/oraculo`);
+o binário pode continuar se chamando `oraculo`. O fluxo acima não publica
+nada no registry. Após definir o nome e a versão, use `npm publish --access
+public` para um pacote público com escopo.
 
 ## Testes
 
