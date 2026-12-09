@@ -21,7 +21,10 @@ if [ "$1" = app-server ]; then
   printf '%s\\n' '{"id":0,"result":{}}'
   read -r initialized
   read -r request
-  printf '%s\\n' '{"id":1,"result":{"rateLimits":{"primary":{"usedPercent":22,"windowDurationMins":300,"resetsAt":4102444800}}}}'
+  case "$request" in
+    *model/list*) printf '%s\\n' '{"id":1,"result":{"data":[{"model":"modelo-teste","displayName":"Modelo de teste"}]}}';;
+    *) printf '%s\\n' '{"id":1,"result":{"rateLimits":{"primary":{"usedPercent":22,"windowDurationMins":300,"resetsAt":4102444800}}}}';;
+  esac
   exit 0
 fi
 out=""; prev="";
@@ -103,6 +106,20 @@ test('/connect lista provedores e preserva o login interativo em saída por pipe
   assert.match(text(), /Uso: \/connect \[codex\|claude\|opencode\]/);
 });
 
+test('/models salva o modelo selecionado e /new reinicia o contexto da conversa', async (t) => {
+  const cwd = await repository(t);
+  const { input, output, text } = session([
+    '/models', '2', '2', '/agent config revisor',
+    'revise o código', 'continue a revisão', '/new', 'revise os testes', '/sair',
+  ]);
+  const result = await chatCommand({ cwd, input, output });
+  assert.equal(result.turns, 3);
+  assert.match(text(), /Modelo de teste · modelo-teste/);
+  assert.match(text(), /revisor \| engine=codex \| model=modelo-teste/);
+  assert.match(text(), /Nova conversa · contexto e contador reiniciados/);
+  assert.equal(text().match(/Retomou o turno anterior/g)?.length, 1);
+});
+
 test('chat permite navegar pelo menu e trocar de perfil sem enviar as opções ao agente', async (t) => {
   const cwd = await repository(t);
   const { input, output, text } = session([
@@ -113,7 +130,7 @@ test('chat permite navegar pelo menu e trocar de perfil sem enviar as opções a
   const result = await chatCommand({ cwd, input, output });
   assert.equal(result.turns, 0);
   assert.match(text(), /Menu de atalhos/);
-  assert.match(text(), /Escolha um número de 0 a 8/);
+  assert.match(text(), /Escolha um número de 0 a 10/);
   assert.match(text(), /1\. Roteamento automático \(ativo\)/);
   assert.match(text(), /3\. revisor/);
   assert.match(text(), /Agente atual: revisor/);

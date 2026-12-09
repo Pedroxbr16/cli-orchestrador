@@ -24,9 +24,17 @@ export function createChatView({ output, chalk, pretty, interactive, say }) {
   const row = (symbol, text) => {
     for (const line of terminalLines(text, width())) say(`  ${symbol} ${line}`);
   };
+  const clearScreen = () => {
+    if (!interactive || process.env.TERM === 'dumb' || typeof output.cursorTo !== 'function' ||
+        typeof output.clearScreenDown !== 'function' || !(output.columns > 0)) return false;
+    output.cursorTo(0, 0);
+    output.clearScreenDown();
+    return true;
+  };
 
   return {
-    welcome(project, selected, needsSetup) {
+    clearScreen,
+    welcome(project, selected, needsSetup, richTerminal) {
       const wide = width() >= 39;
       say();
       if (wide) {
@@ -41,15 +49,15 @@ export function createChatView({ output, chalk, pretty, interactive, say }) {
       say();
       row(accent('›'), needsSetup ? 'Digite /iniciar para instalar os perfis.' : 'Digite sua tarefa e pressione Enter.');
       row(chalk.dim('/'), `${accent('/connect')} provedores  ${accent('/escolher')} perfis  ${accent('/uso')} tokens e cota`);
-      if (wide && interactive) row(chalk.dim('⌨'), 'Tab completa comandos  ·  ↑ recupera mensagens');
+      if (richTerminal) {
+        row(chalk.dim('⌨'), 'Ctrl+P comandos  ·  Ctrl+J nova linha  ·  Esc interrompe');
+        row(chalk.dim('⌨'), 'Ctrl+X, A perfis  ·  Ctrl+X, M modelos  ·  Ctrl+X, N nova conversa');
+      } else if (wide && interactive) row(chalk.dim('⌨'), 'Tab completa comandos  ·  ↑ recupera mensagens');
       say();
     },
     beginTurn(text, clearWelcome) {
       if (!interactive) return;
-      if (clearWelcome && process.env.TERM !== 'dumb' && typeof output.cursorTo === 'function' &&
-          typeof output.clearScreenDown === 'function' && (output.columns || 0) > 0) {
-        output.cursorTo(0, 0);
-        output.clearScreenDown();
+      if (clearWelcome && clearScreen()) {
         say();
         row(accent('›'), chalk.bold(`Você  ${terminalText(text)}`));
       }

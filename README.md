@@ -38,13 +38,26 @@ com pelo menos um commit e autentique o CLI do provedor.
 
 | No chat | O que faz |
 | --- | --- |
-| `/menu` | Abre o menu de atalhos |
+| `Ctrl+P` ou `/` com o prompt vazio | Abre a paleta pesquisável; use `↑` / `↓`, Enter e Esc |
 | `/connect` | Mostra o status e abre o login oficial dos provedores |
-| `/escolher` | Fixa um perfil ou volta ao modo automático |
+| `Ctrl+X`, depois `A`, ou `/escolher` | Fixa um perfil ou volta ao modo automático |
+| `Ctrl+X`, depois `M`, ou `/models` | Escolhe o modelo; a seleção é salva no perfil |
+| `Ctrl+X`, depois `N`, ou `/new` | Começa outra conversa com contexto e contadores vazios |
+| `Ctrl+J` | Adiciona uma linha ao rascunho; Enter envia a mensagem completa |
 | `/uso` | Mostra tokens, janela de contexto e cota, quando disponíveis |
 | `/agent config <perfil>` | Consulta engine, modelo e esforço do perfil |
 | `/sair` | Encerra o chat |
-| Tab / ↑ / Ctrl+C | Autocompleta, recupera entradas e cancela o turno |
+| Tab / ↑ / Esc | Completa comandos, recupera entradas ou interrompe o turno em andamento |
+
+Você pode colar um bloco de código de uma vez: quando o terminal oferece
+colagem delimitada, as linhas ficam no rascunho até você pressionar Enter.
+O que você digitar enquanto o agente responde também fica no próximo rascunho,
+sem envio automático. Fora de um terminal interativo, os menus usam números
+e os comandos de texto continuam disponíveis.
+
+`/models` consulta o catálogo do Codex ou do servidor OpenCode V2; no Claude
+Code, oferece os aliases `sonnet`, `opus` e `haiku`. Use `/models <perfil>`
+para escolher diretamente qual perfil será atualizado.
 
 `ask` e `route` permanecem disponíveis para scripts. No chat, apenas digite
 a tarefa; `/rota <tarefa>` é opcional e explica a seleção sem usar um modelo.
@@ -767,14 +780,14 @@ Nomes crus de engine, como `codex`, `claude` e
 `opencode`, não são aceitos por `/agent` nem por `oraculo chat <nome>`.
 
 Digite `/menu` para abrir os atalhos ou `/escolher` para listar os perfis.
-Nos menus, digite o número da opção e pressione Enter; `0` volta à conversa.
-No terminal, Tab completa comandos e nomes de perfis (por exemplo, após
-`/agent `), e ↑ recupera mensagens anteriores.
+No terminal, filtre digitando parte do nome da opção. Enter seleciona,
+Esc volta à conversa e Tab coloca o comando no campo de edição. Em saída
+por pipe, digite o número da opção; `0` volta à conversa.
 
-Comandos: `/help`, `/uso`, `/iniciar`, `/rota <tarefa>`, `/agents`, `/agent [nome]`, `/agent auto`,
+Comandos: `/help`, `/uso`, `/iniciar`, `/models`, `/new`, `/rota <tarefa>`, `/agents`, `/agent [nome]`, `/agent auto`,
 `/agent options`, `/agent config`, `/permissions`, `/worktrees`,
 `/worktree create/remove` e `/sair`
-(Ctrl+D também encerra); Ctrl+C cancela o turno em andamento sem sair. Linha vazia é ignorada; erro de um turno
+(Ctrl+D também encerra); Esc ou Ctrl+C cancelam o turno em andamento sem sair. Linha vazia é ignorada; erro de um turno
 não encerra a sessão. Entrada por pipe funciona (processa até EOF):
 `echo "revise X" | oraculo chat revisor`.
 

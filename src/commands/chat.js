@@ -1,6 +1,7 @@
 import readline from 'node:readline';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { Chalk } from 'chalk';
 import ora from 'ora';
 import { runAgent } from '../agents/agent-runner.js';
@@ -14,15 +15,21 @@ import { listWorktrees, createWorktree, removeWorktree } from '../git/worktree.j
 import { initCommand } from './init.js';
 import { createChatUsage } from '../terminal/chat-usage.js';
 import { createChatView } from '../terminal/chat-view.js';
+import { createComposer } from '../terminal/composer.js';
+import { codexModels } from '../agents/adapters/codex-quotas.js';
+import { openCodeModels } from '../agents/adapters/opencode.js';
 import { PROVIDERS, launchProviderLogin, providerLogin, providerStatuses } from './connect.js';
 
 // Histórico persistente do REPL: últimas linhas, sem segredos além do que o
 // próprio usuário digitou. Falha de persistência nunca interrompe a sessão.
 const HISTORY_FILE = '.oraculo/chat-history';
 const HISTORY_LIMIT = 200;
+const MULTILINE_HISTORY = '\u001e';
 const COMMANDS = [
   ['/menu', 'abre o menu de atalhos'],
   ['/connect [provedor]', 'verifica conexões e abre o login oficial do provedor'],
+  ['/models [perfil]', 'escolhe o modelo de um perfil'],
+  ['/new', 'começa outra conversa sem carregar o contexto anterior'],
   ['/help', 'esta ajuda'],
   ['/escolher', 'escolhe um perfil ou volta ao modo automático'],
   ['/uso', 'mostra tokens, contexto e cota do provedor'],
@@ -46,9 +53,18 @@ const SHORTCUTS = [
   ['/uso', 'Ver tokens e cota'],
   ['/iniciar', 'Instalar perfis neste projeto'],
   ['/connect', 'Conectar provedores'],
+  ['/models', 'Escolher modelo'],
+  ['/new', 'Nova conversa'],
   ['/sair', 'Encerrar a sessão'],
 ];
 const RESERVED_TARGETS = ['auto', 'options', 'config'];
+const MODEL_ID = /^[a-z0-9][a-z0-9._:/@-]{0,199}$/i;
+const modelCatalogs = { codex: codexModels, opencode: openCodeModels };
+const paletteActions = COMMANDS.map(([usage, label]) => {
+  const [command] = usage.split(/ [<\[]/, 1);
+  const insert = usage.startsWith(`${command} <`);
+  return { command: insert ? `${command} ` : command, insert, label, showCommand: true };
+});
 
 async function completeCommand(line, cwd) {
   if (!line.startsWith('/')) return [[], line];
@@ -74,14 +90,23 @@ async function completeCommand(line, cwd) {
 async function loadHistory(cwd) {
   try {
     const text = await readFile(join(cwd, HISTORY_FILE), 'utf8');
-    return text.split('\n').map((line) => line.trim()).filter(Boolean).slice(-HISTORY_LIMIT);
+    return text.split('\n').flatMap((line) => {
+      if (!line.startsWith(MULTILINE_HISTORY)) return line.trim() ? [line.trim()] : [];
+      try {
+        const restored = JSON.parse(line.slice(MULTILINE_HISTORY.length));
+        return typeof restored === 'string' && restored.trim() ? [restored] : [];
+      } catch {
+        return [];
+      }
+    }).slice(-HISTORY_LIMIT);
   } catch {
     return null;
   }
 }
 
 async function saveHistory(cwd, lines) {
-  const trimmed = lines.slice(-HISTORY_LIMIT);
+  const trimmed = lines.slice(-HISTORY_LIMIT).map((line) =>
+    /[\r\n]/.test(line) || line.startsWith(MULTILINE_HISTORY) ? MULTILINE_HISTORY + JSON.stringify(line) : line);
   await mkdir(join(cwd, '.oraculo'), { recursive: true, mode: 0o700 });
   await writeFile(join(cwd, HISTORY_FILE), trimmed.length ? trimmed.join('\n') + '\n' : '', { mode: 0o600 });
 }
@@ -98,8 +123,12 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
   // durante o setup são enfileirados pelo iterador em vez de perdidos.
   const pretty = Boolean(output.isTTY);
   const interactive = pretty && Boolean(input.isTTY);
+  const richTerminal = interactive && process.env.TERM !== 'dumb' && typeof input.setRawMode === 'function' &&
+    typeof output.cursorTo === 'function' && typeof output.clearScreenDown === 'function' &&
+    output.columns >= 20 && output.rows >= 10;
+  const lineInput = richTerminal ? new PassThrough() : input;
   const rl = readline.createInterface({
-    input, output, terminal: interactive, historySize: HISTORY_LIMIT,
+    input: lineInput, output, terminal: interactive, historySize: HISTORY_LIMIT,
     completer: (line, done) => {
       completeCommand(line, cwd).then((result) => done(null, result), done);
     },
@@ -127,12 +156,22 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
   const say = (line = '') => output.write(line + '\n');
   const accent = chalk.cyan;
   const view = createChatView({ output, chalk, pretty, interactive, say });
-  const usage = createChatUsage();
+  let usage = createChatUsage();
+  const composer = richTerminal ? createComposer({
+    input, output, lineInput, rl, chalk, historyLimit: HISTORY_LIMIT,
+    actions: paletteActions,
+    busy: () => Boolean(running),
+    interrupt: () => running?.abort(),
+  }) : null;
   const heading = (label) => {
     if (pretty) say();
     say(pretty ? `  ${accent('──')} ${chalk.bold(label)}` : label);
   };
   const showMenu = (title, items) => {
+    if (composer) {
+      composer.menu(title, items);
+      return;
+    }
     menu = items;
     heading(title);
     for (const [index, [, label]] of items.entries()) {
@@ -177,20 +216,24 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
       if (interactive && !current && config.permissions.filesystem !== 'disabled') {
         needsSetup = await listAgents({ cwd }).then((entries) => entries.length === 0, () => false);
       }
-      view.welcome(basename(cwd) || 'projeto', current, needsSetup);
+      view.welcome(basename(cwd) || 'projeto', current, needsSetup, richTerminal);
     }
 
     // Histórico da sessão anterior; ausência de arquivo é normal na 1ª sessão.
     // Array próprio (ordem cronológica): o readline só registra com TTY.
     hist.push(...((await loadHistory(cwd)) ?? []));
     if (interactive) rl.history.push(...[...hist].reverse());
+    composer?.activate();
     for (;;) {
       const label = menu ? 'opção' : (current ?? 'auto');
       if (pretty) {
         const prompt = `  ${accent('┃')} ${chalk.bold(label)} ${accent('›')} `;
         if (interactive && !closed) {
-          rl.setPrompt(prompt);
-          rl.prompt(true);
+          if (composer) composer.prompt(prompt);
+          else {
+            rl.setPrompt(prompt);
+            rl.prompt(true);
+          }
         } else if (!interactive) {
           output.write(prompt);
         }
@@ -199,7 +242,7 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
       }
       const next = await lines.next();
       if (next.done) break;
-      let text = String(next.value ?? '').trim();
+      let text = String(composer ? composer.take(next.value) : next.value ?? '').trim();
       if (!text) continue;
       if (menu && /^\d+$/.test(text)) {
         const choice = Number(text);
@@ -219,7 +262,62 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         showMenu('Menu de atalhos', SHORTCUTS);
         continue;
       }
+      if (text === '/new') {
+        previousTurn = undefined;
+        usage = createChatUsage();
+        view.clearScreen();
+        welcomeVisible = false;
+        say('Nova conversa · contexto e contador reiniciados.');
+        continue;
+      }
+      if (text === '/models' || text.startsWith('/models ')) {
+        const profile = text.slice('/models'.length).trim() || current || previousTurn?.agent;
+        try {
+          if (!profile) {
+            const agents = (await listAgents({ cwd })).filter(({ agent }) => agent);
+            if (agents.length) showMenu('Modelos · escolha o perfil', agents.map(({ name, agent }) =>
+              [`/models ${name}`, `${name} · ${agent.engine} · ${agent.model ?? 'padrão'}`]));
+            else say('Instale os perfis com /iniciar.');
+          } else {
+            const { definition } = await manager.resolveAgent(profile, { cwd });
+            if (!definition) throw new Error('Escolha um perfil definido em agents/.');
+            let models = [];
+            const engineOptions = agentOptionsCommand({ print: false }).engines.find(({ id }) => id === definition.engine);
+            if (Object.hasOwn(modelCatalogs, definition.engine)) {
+              if (composer) say(chalk.dim('Consultando modelos… Esc cancela.'));
+              running = new AbortController();
+              try {
+                models = await modelCatalogs[definition.engine](
+                  AbortSignal.any([running.signal, AbortSignal.timeout(4000)]));
+              } catch {
+                // Mantém a troca para o padrão e a opção de informar o ID manualmente.
+              }
+              if (running.signal.aborted) continue;
+            } else {
+              models = engineOptions.models.filter((id) => id !== 'default' && MODEL_ID.test(id)).map((id) => ({ id }));
+            }
+            const candidates = new Map([['default', 'Padrão do provedor']]);
+            for (const { id, label } of models) {
+              if (typeof id === 'string' && MODEL_ID.test(id) && id !== 'default') {
+                candidates.set(id, typeof label === 'string' && label !== id ? `${label} · ${id}` : id);
+              }
+            }
+            if (definition.model && MODEL_ID.test(definition.model) && !candidates.has(definition.model)) {
+              candidates.set(definition.model, definition.model);
+            }
+            if (!models.length) say(`Catálogo indisponível. Para informar um ID: /agent config ${profile} model <id>`);
+            showMenu(`Modelos · ${profile} · salva no perfil`, [...candidates].map(([id, label]) =>
+              [`/agent config ${profile} model ${id}`, label + (id === (definition.model ?? 'default') ? ' (atual)' : '')]));
+          }
+        } catch (error) {
+          say(chalk.red(`Erro: ${error.message}`));
+        } finally {
+          running = null;
+        }
+        continue;
+      }
       if (text === '/connect') {
+        if (composer) say(chalk.dim('Verificando conexões… Esc cancela.'));
         running = new AbortController();
         try {
           const providers = await providerStatuses(running.signal);
@@ -246,6 +344,7 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
             say(`Abrindo login de ${login.label}. Ao concluir ou cancelar, você volta ao Oraculo.`);
             const wasRaw = input.isRaw;
             rl.pause();
+            composer?.suspend();
             const controller = new AbortController();
             const cancel = () => controller.abort();
             process.on('SIGINT', cancel);
@@ -260,6 +359,7 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
               if (!closed) {
                 input.setRawMode(wasRaw);
                 rl.resume();
+                composer?.activate();
               }
             }
           }
@@ -529,6 +629,10 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         }
         continue;
       }
+      if (composer && /^\/[a-z][a-z-]*(?:\s|$)/i.test(text) && !text.includes('\n')) {
+        say(chalk.yellow('Comando desconhecido. Use Ctrl+P para abrir a paleta.'));
+        continue;
+      }
       if (needsSetup && auto) {
         say('O projeto ainda não tem perfis. Digite /iniciar e depois envie a tarefa.');
         continue;
@@ -587,6 +691,7 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
       }
     }
   } finally {
+    composer?.suspend();
     rl.close();
     // Persiste o histórico conforme a política do projeto; falha só avisa.
     let persist = true;

@@ -4,6 +4,7 @@ import { agentPrompt } from '../agent-prompt.js';
 import { openCodeEndpoint, openCodeHeaders } from '../opencode-connection.js';
 
 const RESPONSE_LIMIT = 256 * 1024;
+const CATALOG_LIMIT = 2 * 1024 * 1024;
 const ANSWER_LIMIT = 32 * 1024;
 
 function engineError(message, code = 'AGENT_EXECUTION_ERROR') {
@@ -19,12 +20,12 @@ function modelRef(model) {
   return { providerID: model.slice(0, slash), id: model.slice(slash + 1) };
 }
 
-async function readResponse(response) {
+async function readResponse(response, limit = RESPONSE_LIMIT) {
   const chunks = [];
   let size = 0;
   for await (const chunk of response.body ?? []) {
     size += chunk.byteLength;
-    if (size > RESPONSE_LIMIT) throw engineError('resposta excede o limite de 256 KiB.');
+    if (size > limit) throw engineError(`resposta excede o limite de ${limit / 1024} KiB.`);
     chunks.push(chunk);
   }
   try {
@@ -59,6 +60,22 @@ export async function openCodeQuotas(signal) {
     });
   }
   return quotas;
+}
+
+export async function openCodeModels(signal) {
+  const base = openCodeEndpoint();
+  if (!base) return [];
+  const response = await fetch(new URL('/api/model', base), {
+    headers: openCodeHeaders(), redirect: 'error', signal,
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    return [];
+  }
+  const { data } = await readResponse(response, CATALOG_LIMIT);
+  return (Array.isArray(data) ? data : [])
+    .filter((item) => item?.enabled === true && typeof item.providerID === 'string' && typeof item.modelID === 'string')
+    .map(({ providerID, modelID, name }) => ({ id: `${providerID}/${modelID}`, label: name }));
 }
 
 export class OpenCodeAdapter {
