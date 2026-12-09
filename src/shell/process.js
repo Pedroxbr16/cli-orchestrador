@@ -1,14 +1,16 @@
 import { execa } from 'execa';
+import { createInterface } from 'node:readline';
 
 // Internal transport. User commands must go through executor.js.
 export async function runProcess(command, args, {
-  cwd = process.cwd(), timeout = 300000, env, cancelSignal,
+  cwd = process.cwd(), timeout = 300000, env, cancelSignal, onStdoutLine, input,
 } = {}) {
   const started = performance.now();
   const controller = new AbortController();
   let child;
   let deadline;
   let cancellationDeadline;
+  let stdoutLines;
   const killGroup = () => {
     if (child?.pid && process.platform !== 'win32') {
       try { process.kill(-child.pid, 'SIGKILL'); } catch (error) {
@@ -29,10 +31,16 @@ export async function runProcess(command, args, {
     child = execa(command, args, {
       cwd, env, extendEnv: env === undefined,
       timeout, cancelSignal: controller.signal, shell: false,
-      stdin: 'ignore', reject: false, cleanup: true, forceKillAfterDelay: 1000,
+      ...(input === undefined ? { stdin: 'ignore' } : { input }),
+      reject: false, cleanup: true, forceKillAfterDelay: 1000,
       maxBuffer: 10 * 1024 * 1024,
       detached: process.platform !== 'win32',
     });
+    if (onStdoutLine && child.stdout) {
+      stdoutLines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+      stdoutLines.on('line', onStdoutLine);
+      stdoutLines.on('error', () => stdoutLines.close());
+    }
     // Execa terminates the direct child; also bound the lifetime of Git helpers.
     deadline = setTimeout(killGroup, Math.min(timeout + 1000, 2147483647));
     const result = await child;
@@ -47,6 +55,7 @@ export async function runProcess(command, args, {
       duration: Math.round(performance.now() - started),
     };
   } finally {
+    stdoutLines?.close();
     clearTimeout(deadline);
     clearTimeout(cancellationDeadline);
     process.removeListener('SIGINT', cancel);

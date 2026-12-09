@@ -24,7 +24,7 @@ export function isClaudeWriteContext(context) {
   return permissions.filesystem === 'read-write' || permissions.gitLocal === 'read-write';
 }
 
-export function buildClaudeArgs({ prompt, model }) {
+export function buildClaudeArgs({ prompt, model, progress = false }) {
   if (typeof prompt !== 'string' || !prompt.trim()) {
     throw engineError('O prompt não pode estar vazio.', 'AGENT_EXECUTION_ERROR');
   }
@@ -41,6 +41,7 @@ export function buildClaudeArgs({ prompt, model }) {
     '--permission-mode', 'plan',
     '--max-turns', '8',
     '--verbose',
+    ...(progress ? ['--include-partial-messages'] : []),
     '--disallowedTools', DISALLOWED_TOOLS.join(','),
     ...modelArgs,
     '--', prompt,
@@ -154,7 +155,7 @@ export class ClaudeCodeAdapter {
     this.command = 'claude';
   }
 
-  async run(task, { cwd = process.cwd(), context, timeout = 300000, cancelSignal, run = runProcess } = {}) {
+  async run(task, { cwd = process.cwd(), context, timeout = 300000, cancelSignal, onProgress, run = runProcess } = {}) {
     if (!context) throw engineError('contexto do agent ausente.', 'AGENT_EXECUTION_ERROR');
     if (isClaudeWriteContext(context)) {
       throw policyError(
@@ -176,9 +177,19 @@ export class ClaudeCodeAdapter {
     const started = Date.now();
 
     try {
-      const args = buildClaudeArgs({ prompt, model: context.model });
+      const args = buildClaudeArgs({ prompt, model: context.model, progress: Boolean(onProgress) });
+      const onStdoutLine = onProgress && ((line) => {
+        const [message] = jsonLines(line);
+        if (message?.type !== 'stream_event' || message.parent_tool_use_id != null) return;
+        const { event } = message;
+        if (event?.type === 'message_start') onProgress({ type: 'thinking' });
+        if (event?.type === 'content_block_start' && event.content_block?.type === 'tool_use') {
+          onProgress({ type: 'working' });
+        }
+        // Os deltas de pensamento e saída bruta não são repassados ao chat.
+      });
       const result = await run(this.command, args, {
-        cwd: worktree, timeout, env: claudeEnv(), cancelSignal,
+        cwd: worktree, timeout, env: claudeEnv(), cancelSignal, onStdoutLine,
       });
       const durationMs = Date.now() - started;
       if (result.timedOut || result.code === 'COMMAND_TIMEOUT') {

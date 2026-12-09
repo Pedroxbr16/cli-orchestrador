@@ -29,7 +29,10 @@ export function gitEnvironment() {
 
 export async function runGit(operation, options) {
   const env = gitEnvironment();
-  const invoke = (args) => runProcess('git', [...prefix, ...args], { ...options, env });
+  const { input, ...processOptions } = options;
+  const invoke = (args, stdin) => runProcess('git', [...prefix, ...args], {
+    ...processOptions, env, input: stdin,
+  });
   const requireResult = async (args) => {
     const result = await invoke(args);
     if (!result.success) {
@@ -90,5 +93,5 @@ export async function runGit(operation, options) {
   } else if (args[0] === 'add') {
     if (args[1] !== '--') args.splice(1, 0, '--');
   }
-  return invoke(args);
+  return invoke(args, input);
 }

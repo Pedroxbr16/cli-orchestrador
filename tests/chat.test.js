@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { Readable, Writable } from 'node:stream';
+import { PassThrough, Readable, Writable } from 'node:stream';
 import { chatCommand } from '../src/commands/chat.js';
 
 const exec = promisify(execFile);
@@ -32,6 +32,7 @@ for a in "$@"; do
   if [ "$prev" = "-o" ]; then out="$a"; fi
   prev="$a";
 done
+printf '%s\\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type":"reasoning","text":"Resumo simulado do provedor."}}'
 printf 'resposta simulada\\n\\n| Item | Estado |\\n| --- | --- |\\n| Testes | OK |\\n' > "$out"
 case "$prev" in *"TURNO ANTERIOR DESTE CHAT"*) printf '\\nRetomou o turno anterior.\\n' >> "$out";; esac
 printf '%s\\n' '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":70,"output_tokens":20}}'
@@ -79,7 +80,49 @@ test('chat responde turnos e encerra com /sair', async (t) => {
   assert.equal(result.success, true);
   assert.equal(result.turns, 1);
   assert.match(text(), /resposta simulada/);
+  assert.doesNotMatch(text(), /Resumo simulado do provedor/);
   assert.match(text(), /Sessão encerrada \(1 turno\(s\)\)/);
+});
+
+test('chat revisa antes de aplicar e /fazer executa o teste depois de gravar o diff', async (t) => {
+  const cwd = await repository(t);
+  const diff = (before, after) => [
+    '```diff',
+    'diff --git a/sample.txt b/sample.txt',
+    '--- a/sample.txt',
+    '+++ b/sample.txt',
+    '@@ -1 +1 @@',
+    `-${before}`,
+    `+${after}`,
+    '```',
+  ];
+  const codex = join(process.env.PATH.split(':')[0], 'codex');
+  const propose = (before, after) => writeFile(codex, FAKE.replace(
+    /^printf 'resposta simulada.*$/m,
+    () => `cat > "$out" <<'PROPOSAL'\n${diff(before, after).join('\n')}\nPROPOSAL`,
+  ));
+  await propose('hello', 'revisado');
+
+  const review = session(['altere sample.txt', '/aplicar confirmar', '/aplicar', '/sair']);
+  await chatCommand({ agent: 'revisor', cwd, ...review });
+  assert.match(review.text(), /Revise o diff com \/aplicar antes de confirmar/);
+  assert.match(review.text(), /Arquivos: sample\.txt\nDigite \/aplicar confirmar/);
+  assert.equal(await readFile(join(cwd, 'sample.txt'), 'utf8'), 'hello\n');
+
+  const confirm = session(['altere sample.txt', '/aplicar', '/aplicar confirmar', '/sair']);
+  await chatCommand({ agent: 'revisor', cwd, ...confirm });
+  assert.match(confirm.text(), /Diff aplicado ao checkout: sample\.txt/);
+  assert.equal(await readFile(join(cwd, 'sample.txt'), 'utf8'), 'revisado\n');
+
+  await propose('revisado', 'feito');
+  await writeFile(join(cwd, 'oraculo.config.json'), JSON.stringify({
+    workflow: { test: ['grep', '-qx', 'feito', 'sample.txt'] },
+  }));
+  const make = session(['/fazer altere sample.txt', '/sair']);
+  await chatCommand({ agent: 'revisor', cwd, ...make });
+  assert.match(make.text(), /Testes passaram/);
+  assert.equal(await readFile(join(cwd, 'sample.txt'), 'utf8'), 'feito\n');
+  assert.equal((await exec('git', ['diff', '--cached', '--name-only'], { cwd })).stdout, '');
 });
 
 test('chat ignora vazio, ajuda, troca de agente e segue após erro', async (t) => {
@@ -262,24 +305,46 @@ test('TTY troca o banner pela conversa e mostra tokens reais e cota no painel', 
     if (previousTerm === undefined) delete process.env.TERM;
     else process.env.TERM = previousTerm;
   });
-  const terminal = session(['/help', 'revise sample.txt', 'detalhe a resposta', '/uso', '/sair']);
-  terminal.input.isTTY = true;
-  terminal.output.isTTY = true;
-  terminal.output.columns = 80;
+  const commands = [
+    '/help', '/agent config revisor model modelo-teste', '/agent config revisor effort high',
+    'revise sample.txt', '/thinking', 'detalhe a resposta', '/uso', '/agent revisor', '/sair',
+  ];
+  const input = new PassThrough();
+  let transcript = '';
+  const output = new Writable({
+    write(chunk, _encoding, callback) {
+      const text = chunk.toString();
+      transcript += text;
+      if (/┃ (auto|revisor) › $/.test(text) && commands.length) {
+        const command = commands.shift();
+        queueMicrotask(() => input.write(command + '\r'));
+      }
+      callback();
+    },
+  });
+  input.isTTY = true;
+  output.isTTY = true;
+  output.columns = 120;
   let clears = 0;
-  terminal.output.clearScreenDown = () => { clears++; return true; };
-  terminal.output.cursorTo = () => true;
-  terminal.output.clearLine = () => true;
-  terminal.output.moveCursor = () => true;
-  const result = await chatCommand({ cwd, input: terminal.input, output: terminal.output });
+  output.clearScreenDown = () => { clears++; return true; };
+  output.cursorTo = () => true;
+  output.clearLine = () => true;
+  output.moveCursor = () => true;
+  const result = await chatCommand({ cwd, input, output });
+  input.end();
   assert.equal(result.turns, 2);
   assert.equal(clears, 1);
-  assert.match(terminal.text(), /Você  revise sample\.txt/);
-  assert.match(terminal.text(), /120 tokens no turno/);
-  assert.match(terminal.text(), /240 tokens na sessão/);
-  assert.match(terminal.text(), /Cota: 78% livre/);
-  assert.match(terminal.text(), /Retomou o turno anterior/);
-  assert.match(terminal.text(), /Codex · 5 h\s+│ 78%/);
+  assert.match(transcript, /Você  revise sample\.txt/);
+  assert.match(transcript, /Auto · modelo, provedor e esforço definidos ao enviar/);
+  assert.match(transcript, /Último turno: revisor\s+·\s+Modelo modelo-teste/);
+  assert.match(transcript, /╭ Modelo modelo-teste\s+·\s+Provedor OpenAI · Codex\s+·\s+Esforço high/);
+  assert.match(transcript, /Thinking · resumo do provedor/);
+  assert.equal(transcript.match(/Resumo simulado do provedor\./g)?.length, 1);
+  assert.match(transcript, /120 tokens no turno/);
+  assert.match(transcript, /240 tokens na sessão/);
+  assert.match(transcript, /Cota: 78% livre/);
+  assert.match(transcript, /Retomou o turno anterior/);
+  assert.match(transcript, /Codex · 5 h\s+│ 78%/);
 });
 
 

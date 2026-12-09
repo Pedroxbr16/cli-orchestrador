@@ -1,5 +1,6 @@
 import { formatTokens, quotaPercent } from './chat-usage.js';
 import { markdownLines, tableLines, terminalLines, terminalText } from './markdown.js';
+import { PROVIDERS } from '../commands/connect.js';
 
 const dateFormat = new Intl.DateTimeFormat('pt-BR', {
   day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
@@ -34,6 +35,35 @@ export function createChatView({ output, chalk, pretty, interactive, say }) {
 
   return {
     clearScreen,
+    composerStatus(profile, { automatic }) {
+      if (!profile) {
+        row(accent('╭'), chalk.dim(automatic
+          ? 'Auto · modelo, provedor e esforço definidos ao enviar'
+          : 'Perfil indisponível · /escolher para trocar'));
+        return;
+      }
+      const { engine, model, reasoningEffort } = profile;
+      const modelId = terminalText(model).replaceAll('\n', ' ');
+      const displayModel = terminalText(profile.actualModel ?? model).replaceAll('\n', ' ');
+      const modelProvider = engine === 'opencode' && modelId.includes('/') ? modelId.split('/', 1)[0] : '';
+      const provider = [PROVIDERS[engine]?.label ?? engine, modelProvider].filter(Boolean).join(' / ');
+      const effort = engine === 'codex' ? reasoningEffort ?? 'padrão' : 'não configurável';
+      const field = (label, value) => `${chalk.dim(label)} ${chalk.bold(value)}`;
+      const fields = [
+        field('Modelo', displayModel || 'padrão do provedor'),
+        field('Provedor', provider),
+        field('Esforço', effort),
+      ];
+      if (automatic) fields.unshift(chalk.dim(`Último turno: ${profile.agent}`));
+      row(accent('╭'), fields.join(chalk.dim('  ·  ')));
+    },
+    thinking(summary) {
+      const text = terminalText(summary).trim();
+      if (!text) return;
+      row(chalk.dim('╭'), chalk.bold('Thinking · resumo do provedor'));
+      for (const line of markdownLines(text, width(), chalk)) say(`  ${chalk.dim('│')} ${line}`);
+      say();
+    },
     welcome(project, selected, needsSetup, richTerminal) {
       const wide = width() >= 39;
       say();

@@ -14,6 +14,7 @@ export const agentSchema = z.object({
   reasoningEffort: z.enum(['low', 'medium', 'high', 'xhigh']).optional(),
   role: z.string().trim().min(1).max(100).default('developer'),
   skills: z.array(z.string().trim().min(1).max(100)).max(100).default([]),
+  useSkillsFrom: z.array(nameSchema).max(3).optional(),
   knowledge: z.array(z.string().trim().min(1).max(300)).max(100).default([]),
   knowledgeWrite: z.enum(['disabled', 'project', 'global', 'both']).optional(),
   permissions: z.object({
@@ -78,6 +79,10 @@ export async function loadAgent(name, { cwd = process.cwd() } = {}) {
     throw agentError('Não foi possível carregar agent "' + name + '": ' +
       (error.code === 'ENOENT' ? 'agent.yaml ou prompt não encontrado.' : error.message));
   }
+}
+
+export function inheritedSkills(agent, profiles) {
+  return [...new Set([...agent.skills, ...profiles.flatMap((profile) => profile.skills)])];
 }
 
 export async function listAgents({ cwd = process.cwd() } = {}) {

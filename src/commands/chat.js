@@ -12,10 +12,13 @@ import { AgentManager } from '../agents/agent-manager.js';
 import { listAgents } from '../agents/agent-loader.js';
 import { agentOptionsCommand, agentPermissionsCommand, updateAgentCommand } from './agent.js';
 import { listWorktrees, createWorktree, removeWorktree } from '../git/worktree.js';
+import { applyProposal, extractProposal } from '../git/apply-proposal.js';
 import { initCommand } from './init.js';
 import { createChatUsage } from '../terminal/chat-usage.js';
 import { createChatView } from '../terminal/chat-view.js';
 import { createComposer } from '../terminal/composer.js';
+import { terminalText } from '../terminal/markdown.js';
+import { prepareMake, testMake } from '../orchestrator/make.js';
 import { codexModels } from '../agents/adapters/codex-quotas.js';
 import { openCodeModels } from '../agents/adapters/opencode.js';
 import { PROVIDERS, launchProviderLogin, providerLogin, providerStatuses } from './connect.js';
@@ -33,6 +36,9 @@ const COMMANDS = [
   ['/help', 'esta ajuda'],
   ['/escolher', 'escolhe um perfil ou volta ao modo automático'],
   ['/uso', 'mostra tokens, contexto e cota do provedor'],
+  ['/thinking', 'mostra ou oculta o progresso e os resumos do provedor'],
+  ['/aplicar [confirmar|cancelar]', 'revisa ou aplica a última proposta de código'],
+  ['/fazer <tarefa>', 'autoriza planejar, aplicar o diff e rodar o teste configurado'],
   ['/iniciar', 'instala os perfis de leitura e suas referências neste projeto'],
   ['/rota <tarefa>', 'mostra a especialidade e o perfil que receberiam uma tarefa'],
   ['/agents', 'lista perfis, engines, modelos e permissões'],
@@ -59,6 +65,8 @@ const SHORTCUTS = [
 ];
 const RESERVED_TARGETS = ['auto', 'options', 'config'];
 const MODEL_ID = /^[a-z0-9][a-z0-9._:/@-]{0,199}$/i;
+const APPLY_REQUEST = /^(?:aplique|aplicar)(?: (?:as alterações|as mudanças|a proposta|isso|agora))?[.!]?$/i;
+const APPLY_STATUS = /^(?:j[aá] )?aplicou(?: (?:as alterações|as mudanças|a proposta|isso))?\??$/i;
 const modelCatalogs = { codex: codexModels, opencode: openCodeModels };
 const paletteActions = COMMANDS.map(([usage, label]) => {
   const [command] = usage.split(/ [<\[]/, 1);
@@ -157,6 +165,7 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
   const accent = chalk.cyan;
   const view = createChatView({ output, chalk, pretty, interactive, say });
   let usage = createChatUsage();
+  let showThinking = true;
   const composer = richTerminal ? createComposer({
     input, output, lineInput, rl, chalk, historyLimit: HISTORY_LIMIT,
     actions: paletteActions,
@@ -198,6 +207,8 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
   let welcomeVisible = true;
   let needsSetup = false;
   let previousTurn;
+  let pendingPatch;
+  let lastApplied;
   const route = async (task) => {
     const report = await routeTask(task, { cwd, executableOnly: interactive });
     const previous = report.fallback && report.candidates.find(({ agent }) => agent === previousTurn?.agent);
@@ -229,8 +240,15 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
       if (pretty) {
         const prompt = `  ${accent('┃')} ${chalk.bold(label)} ${accent('›')} `;
         if (interactive && !closed) {
-          if (composer) composer.prompt(prompt);
-          else {
+          let promptProfile = previousTurn;
+          if (current) {
+            const { definition } = await manager.resolveAgent(current, { cwd }).catch(() => ({}));
+            promptProfile = definition;
+          }
+          const renderStatus = menu ? undefined : () => view.composerStatus(promptProfile, { automatic: !current });
+          if (!closed && composer) composer.prompt(prompt, renderStatus);
+          else if (!closed) {
+            renderStatus?.();
             rl.setPrompt(prompt);
             rl.prompt(true);
           }
@@ -262,13 +280,91 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         showMenu('Menu de atalhos', SHORTCUTS);
         continue;
       }
+      if (text === '/thinking') {
+        showThinking = !showThinking;
+        say(showThinking ? 'Thinking visível neste chat.' : 'Thinking oculto neste chat.');
+        continue;
+      }
       if (text === '/new') {
         previousTurn = undefined;
+        pendingPatch = undefined;
+        lastApplied = undefined;
         usage = createChatUsage();
         view.clearScreen();
         welcomeVisible = false;
         say('Nova conversa · contexto e contador reiniciados.');
         continue;
+      }
+      let make;
+      if (text === '/fazer' || text.startsWith('/fazer ')) {
+        const task = text.slice('/fazer'.length).trim();
+        if (!task) {
+          say('Uso: /fazer <tarefa>. Aplica um diff e executa workflow.test neste projeto.');
+          continue;
+        }
+        try {
+          make = { ...await prepareMake({ cwd }), task };
+          pendingPatch = undefined;
+          say(`1/3 · Planejando. O teste configurado é: ${make.argv.map((arg) => JSON.stringify(arg)).join(' ')}`);
+        } catch (error) {
+          say(chalk.red(`Não foi possível iniciar /fazer: ${error.message}`));
+          continue;
+        }
+      }
+      if (!make && APPLY_STATUS.test(text)) {
+        if (pendingPatch) say('O diff mais recente está pendente. Digite /aplicar para revisar.');
+        else if (lastApplied) say(`O último diff foi aplicado ao checkout: ${lastApplied.map(terminalText).join(', ')}.`);
+        else say('Nenhum diff foi aplicado pelo Oraculo nesta conversa.');
+        continue;
+      }
+      const applyRequest = !make && (text === '/aplicar' || APPLY_REQUEST.test(text));
+      let generatingPatch = false;
+      if (applyRequest || (!make && text.startsWith('/aplicar '))) {
+        if (text === '/aplicar cancelar') {
+          pendingPatch = undefined;
+          say('Proposta descartada.');
+          continue;
+        }
+        if (text === '/aplicar confirmar' && !pendingPatch?.reviewed) {
+          say('Revise o diff com /aplicar antes de confirmar.');
+          continue;
+        }
+        if (!applyRequest && text !== '/aplicar confirmar') {
+          say('Uso: /aplicar [confirmar|cancelar]');
+          continue;
+        }
+        if (!pendingPatch) {
+          if (!previousTurn) {
+            say('Não há proposta nesta conversa. Descreva a alteração que você quer fazer.');
+            continue;
+          }
+          generatingPatch = true;
+          say('A proposta anterior é só texto. Vou pedir um diff verificável antes de solicitar sua confirmação.');
+        } else {
+          const confirm = text === '/aplicar confirmar';
+          pendingPatch.reviewed = false;
+          running = new AbortController();
+          try {
+            const files = await applyProposal(pendingPatch.diff, { cwd, confirm, cancelSignal: running.signal });
+            if (confirm) {
+              lastApplied = files;
+              pendingPatch = undefined;
+              say(`Diff aplicado ao checkout: ${files.map(terminalText).join(', ')}.`);
+              if (previousTurn) previousTurn.answer =
+                `O Oraculo aplicou o diff após confirmação. Arquivos modificados: ${files.join(', ')}.\n${previousTurn.answer}`;
+            } else {
+              view.answer('```diff\n' + pendingPatch.diff + '```', 'Prévia da alteração');
+              say(`Arquivos: ${files.map(terminalText).join(', ')}`);
+              say('Digite /aplicar confirmar para escrever no checkout ou /aplicar cancelar para descartar.');
+              pendingPatch.reviewed = true;
+            }
+          } catch (error) {
+            say(chalk.red(`Não foi possível ${confirm ? 'aplicar' : 'validar'} o diff: ${terminalText(error.message)}`));
+          } finally {
+            running = null;
+          }
+          continue;
+        }
       }
       if (text === '/models' || text.startsWith('/models ')) {
         const profile = text.slice('/models'.length).trim() || current || previousTurn?.agent;
@@ -629,7 +725,7 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         }
         continue;
       }
-      if (composer && /^\/[a-z][a-z-]*(?:\s|$)/i.test(text) && !text.includes('\n')) {
+      if (!make && composer && /^\/[a-z][a-z-]*(?:\s|$)/i.test(text) && !text.includes('\n')) {
         say(chalk.yellow('Comando desconhecido. Use Ctrl+P para abrir a paleta.'));
         continue;
       }
@@ -643,7 +739,7 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         typeof output.cursorTo === 'function' && (output.columns || 0) > 0;
       const spinner = animated
         ? ora({
-          text: auto ? 'Selecionando agente…' : `${current} está respondendo…`,
+          text: auto ? 'Selecionando agente…' : showThinking ? `Thinking… · ${current}` : `${current} está respondendo…`,
           stream: output, isEnabled: true, color: chalk.level ? 'cyan' : false,
           discardStdin: false, indent: 2,
         }).start()
@@ -651,31 +747,82 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
       running = new AbortController();
       let target = current;
       let engine;
+      let summaries = 0;
+      const onProgress = interactive && showThinking ? (event) => {
+        if (running?.signal.aborted) return;
+        if (event.type === 'summary' && summaries < 4 && event.text.trim()) {
+          summaries++;
+          spinner?.stop();
+          view.thinking(event.text.slice(0, 1500));
+          spinner?.start('Preparando resposta…');
+        } else if (spinner && event.type === 'thinking') {
+          spinner.text = 'Thinking…';
+        } else if (spinner && event.type === 'working') {
+          spinner.text = 'Consultando o projeto…';
+        }
+      } : undefined;
       try {
         if (auto) {
-          const selected = await route(text);
+          const selected = await route(make?.task ?? text);
           target = selected.agent;
           engine = selected.engine;
           const reason = selected.reasons.join('; ') || 'padrão';
           const selection = `→ ${target}: ${reason}`;
-          if (spinner) spinner.text = selection;
+          if (spinner) spinner.text = showThinking ? `${selection} · Thinking…` : selection;
           else say(selection);
         }
         if (!engine && pretty) engine = (await manager.resolveAgent(target, { cwd })).definition?.engine;
         running.signal.throwIfAborted();
+        const prompt = make
+          ? `${make.task}\n\nFLUXO /fazer: comece com um plano curto em até três itens; depois entregue um único diff Git aplicável. ` +
+            'O Oraculo vai aplicar o diff e rodar o comando de teste configurado. Não declare aplicação ou testes como já executados.'
+          : generatingPatch
+          ? 'Transforme a proposta da mensagem anterior em um diff unificado Git completo. ' +
+            'Confira o estado atual dos arquivos, entregue um único bloco ```diff``` aplicável e não alegue que houve escrita. ' +
+            'Se o contexto anterior não identificar a mudança, diga exatamente o que está faltando.'
+          : text;
         const result = await runAgent({
-          agent: target, prompt: text, cwd, cancelSignal: running.signal, previousTurn, terminalMarkdown: pretty,
+          agent: target, prompt, cwd, cancelSignal: running.signal, previousTurn,
+          terminalMarkdown: pretty || generatingPatch || Boolean(make), onProgress,
         });
         spinner?.stop();
+        const diff = extractProposal(result.output);
         if (result?.output) {
           view.answer(result.output, target);
-          previousTurn = { agent: target, engine: result.engine, model: result.model, task: text, answer: result.output };
+          previousTurn = {
+            agent: target, engine: result.engine, model: result.model, actualModel: result.actualModel,
+            reasoningEffort: result.reasoningEffort, task: make?.task ?? text, answer: result.output,
+          };
+          if (make && !diff) {
+            say('A proposta não contém um diff Git aplicável. Nenhum arquivo alterado; testes não executados.');
+          } else if (diff) {
+            pendingPatch = { diff, reviewed: false };
+            if (!make) say('Proposta recebida. Digite “aplique” ou /aplicar para revisar o diff.');
+          } else if (generatingPatch) {
+            say('Nenhum diff aplicável foi entregue. Nenhum arquivo foi alterado.');
+          }
         }
         usage.record(result);
         if (result?.knowledge?.written?.length) say(chalk.dim('Knowledge: ' + result.knowledge.written.join(', ')));
         if (result?.knowledge?.errors?.length) say(chalk.yellow('Aviso de knowledge: ' + result.knowledge.errors.join('; ')));
-        hist.push(text);
+        hist.push(make?.task ?? text);
         turns++;
+        if (make && diff) {
+          say('2/3 · Validando e aplicando o diff ao checkout.');
+          const files = await applyProposal(diff, { cwd, confirm: true, cancelSignal: running.signal });
+          lastApplied = files;
+          pendingPatch = undefined;
+          previousTurn.answer = `Diff aplicado pelo Oraculo: ${files.join(', ')}.\n${previousTurn.answer}`;
+          say(`3/3 · Rodando testes. Arquivos alterados: ${files.map(terminalText).join(', ')}.`);
+          const tested = await testMake(make, { cwd, cancelSignal: running.signal });
+          const details = terminalText([tested.stdout, tested.stderr].filter(Boolean).join('\n')).trim().slice(-4500);
+          if (details) say(details);
+          const status = tested.success ? 'Testes passaram.' : tested.isCanceled
+            ? 'Testes cancelados. O diff permanece no checkout.'
+            : `Testes falharam (${tested.code ?? tested.exitCode}). O diff permanece no checkout.`;
+          previousTurn.answer = `${status}\n${previousTurn.answer}`;
+          say(tested.success ? chalk.green(status) : chalk.yellow(status));
+        }
         if (interactive) {
           await usage.refresh(result.engine, { cancelSignal: running.signal });
           view.footer(usage);

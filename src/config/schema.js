@@ -25,4 +25,10 @@ export const configSchema = z.object({
   runtime: z.object({
     timeout: z.number().int().min(1).max(2147483647).default(defaults.runtime.timeout),
   }).strict().prefault({}),
+  workflow: z.object({
+    test: z.tuple([
+      z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$/),
+    ]).rest(z.string().max(500).refine((arg) => !/[\u0000-\u001f\u007f]/.test(arg)))
+      .refine((argv) => argv.length <= 25, 'Informe até 25 argumentos no comando de teste.'),
+  }).strict().optional(),
 }).strict();

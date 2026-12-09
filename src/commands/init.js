@@ -69,10 +69,12 @@ export async function initCommand({ cwd = process.cwd(), dryRun = false, special
   if (specialists) {
     const knowledge = 'knowledge/global/especialidades';
     await ensureDir(cwd, knowledge, report, dryRun);
-    for (const name of SPECIALISTS) {
+    for (const name of [...SPECIALISTS, 'developer']) {
       const profile = `agents/${name}`;
       await ensureDir(cwd, profile, report, dryRun);
-      for (const path of [`${profile}/agent.yaml`, `${profile}/prompt.md`, `${knowledge}/${name}.md`]) {
+      const files = [`${profile}/agent.yaml`, `${profile}/prompt.md`];
+      if (SPECIALISTS.includes(name)) files.push(`${knowledge}/${name}.md`);
+      for (const path of files) {
         await ensureFile(cwd, path, () => readFile(new URL(`../../${path}`, import.meta.url)), report, dryRun);
       }
     }

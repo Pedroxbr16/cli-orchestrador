@@ -144,7 +144,7 @@ export class CodexAdapter {
     this.command = 'codex';
   }
 
-  async run(task, { cwd = process.cwd(), context, timeout = 300000, cancelSignal, run = runProcess } = {}) {
+  async run(task, { cwd = process.cwd(), context, timeout = 300000, cancelSignal, onProgress, run = runProcess } = {}) {
     if (!context) throw engineError('contexto do agent ausente.', 'AGENT_EXECUTION_ERROR');
     // Defesa em profundidade: mesmo que o chamador autorize, o adapter recusa escrita.
     if (isWriteContext(context)) {
@@ -175,7 +175,20 @@ export class CodexAdapter {
         model: context.model,
         reasoningEffort: context.reasoningEffort,
       });
-      const result = await run(this.command, args, { cwd, timeout, env: codexEnv(), cancelSignal });
+      const onStdoutLine = onProgress && ((line) => {
+        const [event] = jsonLines(line);
+        if (event?.type === 'turn.started' || (event?.type === 'item.started' && event.item?.type === 'reasoning')) {
+          onProgress({ type: 'thinking' });
+        }
+        if (event?.type === 'item.completed' && event.item?.type === 'reasoning' && typeof event.item.text === 'string') {
+          // `codex exec --json` publica um resumo oficial, não os tokens privados do modelo.
+          onProgress({ type: 'summary', text: event.item.text });
+        }
+        if (event?.type === 'item.started' && event.item?.type === 'command_execution') {
+          onProgress({ type: 'working' });
+        }
+      });
+      const result = await run(this.command, args, { cwd, timeout, env: codexEnv(), cancelSignal, onStdoutLine });
       const durationMs = Date.now() - started;
       if (result.timedOut || result.code === 'COMMAND_TIMEOUT') {
         throw engineError(`Codex excedeu o timeout de ${timeout} ms.`, 'AGENT_TIMEOUT');

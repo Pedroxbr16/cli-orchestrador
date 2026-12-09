@@ -5,6 +5,9 @@
   "agents": {
     "default": "developer"
   },
+  "workflow": {
+    "test": ["npm", "--ignore-scripts", "test"]
+  },
   "permissions": {
     "filesystem": "read-write",
     "gitLocal": "read-write",

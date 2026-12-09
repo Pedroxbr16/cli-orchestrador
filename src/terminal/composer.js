@@ -7,6 +7,7 @@ export function createComposer({ input, output, lineInput, rl, chalk, actions, i
   let enabled = false;
   let accepting = false;
   let prompt = '';
+  let beforePrompt;
   let draft = [];
   let held;
   let submitted;
@@ -84,6 +85,8 @@ export function createComposer({ input, output, lineInput, rl, chalk, actions, i
     }
     rl.setPrompt(draft.length ? continuation : prompt);
     if (!palette.open) {
+      beforePrompt?.();
+      beforePrompt = undefined;
       rl.prompt(true);
       if (nextDraft) {
         const buffered = nextDraft;
@@ -184,8 +187,9 @@ export function createComposer({ input, output, lineInput, rl, chalk, actions, i
       input.setRawMode(originalRaw);
       output.write('\x1b[?2004l');
     },
-    prompt(nextPrompt) {
+    prompt(nextPrompt, renderStatus) {
       prompt = nextPrompt;
+      beforePrompt = renderStatus;
       drawPrompt();
     },
     take(line) {

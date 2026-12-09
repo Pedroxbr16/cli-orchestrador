@@ -9,6 +9,7 @@
     "src/",
     "agents/frontend/",
     "agents/backend/",
+    "agents/developer/",
     "agents/infra/",
     "knowledge/global/especialidades/"
   ],

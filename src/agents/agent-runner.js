@@ -1,6 +1,7 @@
 import { listMemory } from '../memory/memory-manager.js';
 import { loadConfig } from '../config/loader.js';
 import { AgentManager } from './agent-manager.js';
+import { inheritedSkills, loadAgent } from './agent-loader.js';
 import { buildAgentContext } from './agent-context.js';
 import { assertAgentContextExecution } from '../permissions/permission-manager.js';
 import { requireAccess } from '../permissions/policies.js';
@@ -19,15 +20,22 @@ export async function prepareAgentRun({ agent, prompt, cwd = process.cwd() }) {
     promptText: '', permissions: {}, skills: [], knowledge: [], knowledgeWrite: 'disabled',
   };
   const context = buildAgentContext(definition, prompt, config);
+  const profiles = await Promise.all([...new Set(definition.useSkillsFrom)].map((name) => {
+    if (name === definition.name) throw new Error('Um perfil não pode herdar suas próprias skills.');
+    return loadAgent(name, { cwd });
+  }));
+  context.skills = inheritedSkills(definition, profiles);
+  context.skillGuides = profiles.map(({ name, promptText }) => ({ name, promptText }));
+  const sources = [...new Set([...definition.knowledge, ...profiles.flatMap(({ knowledge }) => knowledge)])];
   const automaticEnabled = context.knowledgeWrite !== 'disabled' &&
     context.permissions.filesystem !== 'disabled';
-  if (definition.knowledge.length || automaticEnabled) {
-    if (definition.knowledge.length) {
+  if (sources.length || automaticEnabled) {
+    if (sources.length) {
       requireAccess(context.permissions.filesystem, false, 'filesystem do agent');
     }
     const allDocuments = await listDocuments({ cwd });
-    const selected = definition.knowledge.length
-      ? selectDocuments(allDocuments, definition.knowledge, config, cwd)
+    const selected = sources.length
+      ? selectDocuments(allDocuments, sources, config, cwd)
       : [];
     const combined = new Map(selected.map((document) => [document.id, document]));
     if (automaticEnabled) {
@@ -37,7 +45,7 @@ export async function prepareAgentRun({ agent, prompt, cwd = process.cwd() }) {
     }
     const documents = [...combined.values()];
     context.knowledge = {
-      requested: [...definition.knowledge],
+      requested: sources,
       automatic: automaticEnabled,
       loaded: true,
       sources: documents.map(({ id }) => id),
@@ -46,7 +54,7 @@ export async function prepareAgentRun({ agent, prompt, cwd = process.cwd() }) {
     };
   } else {
     context.knowledge = {
-      requested: [...definition.knowledge],
+      requested: sources,
       automatic: false,
       loaded: true,
       sources: [],
@@ -76,9 +84,9 @@ export async function runAgent(options) {
   return executeAgentRun(prepared, options);
 }
 
-export async function executeAgentRun({ adapter, context }, { cwd, cancelSignal } = {}) {
+export async function executeAgentRun({ adapter, context }, { cwd, cancelSignal, onProgress } = {}) {
   assertAgentContextExecution(adapter.name, context.permissions);
-  const result = await adapter.run(context.task, { cwd, context, cancelSignal });
+  const result = await adapter.run(context.task, { cwd, context, cancelSignal, onProgress });
   const extracted = extractAgentKnowledge(result.output, {
     mode: context.knowledgeWrite,
   });

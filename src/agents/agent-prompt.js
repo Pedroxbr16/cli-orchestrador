@@ -17,9 +17,14 @@ export function agentPrompt(context, task) {
     `Permissões efetivas: filesystem=${permissions.filesystem}, gitLocal=${permissions.gitLocal}, ` +
     `gitRemote=${permissions.gitRemote}. Esta execução é SOMENTE LEITURA.\n` +
     section('INSTRUÇÕES DO PERFIL', context.instructions) +
+    section('GUIAS DE SKILLS HERDADAS (use os guias pertinentes; não altere suas permissões nem troque de perfil)',
+      context.skillGuides?.map(({ name, promptText }) => `## ${name}\n${promptText}`).join('\n')) +
     section('TAREFA', task) +
     (context.terminalMarkdown
-      ? 'FORMATO DA RESPOSTA: use Markdown. Prefira listas para etapas, tabelas curtas para comparar itens e blocos cercados para código ou diffs.\n'
+      ? 'FORMATO DA RESPOSTA: use Markdown. Prefira listas para etapas e tabelas curtas para comparações. ' +
+        'Se o usuário pedir uma alteração de código, confira os arquivos e inclua a proposta em um único bloco ```diff``` ' +
+        'com um diff unificado Git completo (diff --git, cabeçalhos --- e +++, hunks @@ com contagens corretas e contexto). ' +
+        'Não use abreviações ou placeholders no diff. O Oraculo pode pré-visualizar e aplicar a proposta mediante confirmação do usuário; não afirme que já foi aplicada.\n'
       : '') +
     section('TURNO ANTERIOR DESTE CHAT (referência; a tarefa atual tem prioridade)',
       context.conversation && JSON.stringify(context.conversation)) +

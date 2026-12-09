@@ -45,6 +45,9 @@ com pelo menos um commit e autentique o CLI do provedor.
 | `Ctrl+X`, depois `N`, ou `/new` | Começa outra conversa com contexto e contadores vazios |
 | `Ctrl+J` | Adiciona uma linha ao rascunho; Enter envia a mensagem completa |
 | `/uso` | Mostra tokens, janela de contexto e cota, quando disponíveis |
+| `/thinking` | Mostra ou oculta o progresso e os resumos do provedor neste chat |
+| `/aplicar` | Revisa o diff proposto; use `/aplicar confirmar` para gravar ou `/aplicar cancelar` para descartar |
+| `/fazer <tarefa>` | Pede um plano e um diff, aplica a proposta e roda o teste configurado |
 | `/agent config <perfil>` | Consulta engine, modelo e esforço do perfil |
 | `/sair` | Encerra o chat |
 | Tab / ↑ / Esc | Completa comandos, recupera entradas ou interrompe o turno em andamento |
@@ -58,6 +61,20 @@ e os comandos de texto continuam disponíveis.
 `/models` consulta o catálogo do Codex ou do servidor OpenCode V2; no Claude
 Code, oferece os aliases `sonnet`, `opus` e `haiku`. Use `/models <perfil>`
 para escolher diretamente qual perfil será atualizado.
+
+Acima da área de digitação aparecem **modelo**, **provedor** e **esforço**
+do perfil fixo. No modo `auto`, a faixa mostra os dados do último turno;
+o próximo perfil é decidido quando você envia a mensagem. O esforço
+configurado é aplicado pelo Codex.
+
+Durante a execução, **Thinking** mostra a atividade do agente e os resumos
+oficiais que o Codex envia, quando disponíveis. O Claude Code informa
+progresso sem exibir deltas de pensamento; a API de texto do OpenCode V2
+fornece somente a resposta final, então o chat mostra o indicador de espera.
+
+`/aplicar` e `/fazer` escrevem no checkout sem criar commit. `/fazer` exige
+`workflow.test` no `oraculo.config.json`, como `["npm", "--ignore-scripts", "test"]`.
+Se os testes falharem, o diff permanece no checkout para ajuste.
 
 `ask` e `route` permanecem disponíveis para scripts. No chat, apenas digite
 a tarefa; `/rota <tarefa>` é opcional e explica a seleção sem usar um modelo.

@@ -1,4 +1,4 @@
-import { listAgents } from '../agents/agent-loader.js';
+import { inheritedSkills, listAgents } from '../agents/agent-loader.js';
 import { knowledgeSettings } from '../knowledge/knowledge-manager.js';
 import { AgentManager } from '../agents/agent-manager.js';
 import { buildAgentContext } from '../agents/agent-context.js';
@@ -29,6 +29,7 @@ export async function routeTask(task, { cwd = process.cwd(), skills = [], execut
   }
   const config = await knowledgeSettings(cwd);
   const entries = await listAgents({ cwd });
+  const registered = new Map(entries.filter(({ agent }) => agent).map(({ name, agent }) => [name, agent]));
   const words = terms(task);
   const sentence = ` ${words.join(' ')} `;
   const mentions = (phrase) => sentence.includes(` ${phrase} `);
@@ -38,7 +39,12 @@ export async function routeTask(task, { cwd = process.cwd(), skills = [], execut
   const manager = executableOnly ? new AgentManager() : null;
   for (const { agent } of entries) {
     if (!agent) continue;
-    const available = agent.skills.map(normalize);
+    const profiles = (agent.useSkillsFrom ?? []).map((name) => registered.get(name));
+    if (profiles.some((profile) => !profile || profile.name === agent.name)) {
+      ignored.push({ name: agent.name, error: 'Perfil de skill herdada ausente, inválido ou autorreferente.' });
+      continue;
+    }
+    const available = inheritedSkills(agent, profiles).map(normalize);
     if (!required.every((skill) => available.includes(skill))) continue;
     if (manager) {
       try {
