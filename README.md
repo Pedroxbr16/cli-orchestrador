@@ -48,6 +48,7 @@ com pelo menos um commit e autentique o CLI do provedor.
 | `/thinking` | Mostra ou oculta o progresso e os resumos do provedor neste chat |
 | `/aplicar` | Revisa o diff proposto; use `/aplicar confirmar` para gravar ou `/aplicar cancelar` para descartar |
 | `/fazer <tarefa>` | Pede um plano e um diff, testa em worktree e deixa a proposta disponível para revisão |
+| `/retomar [id]` | Lista ou carrega uma proposta salva, sem restaurar a aprovação |
 | `/agent config <perfil>` | Consulta engine, modelo e esforço do perfil |
 | `/sair` | Encerra o chat |
 | Tab / ↑ / Esc | Completa comandos, recupera entradas ou interrompe o turno em andamento |
@@ -81,6 +82,14 @@ Se o teste passar, use `/aplicar` para revisar e `/aplicar confirmar` para escre
 no checkout, sem criar commit. Mudanças na base ou nos arquivos revisados
 invalidam a aprovação. A auditoria em `.oraculo/logs/agents.jsonl` associa os
 eventos por ID e não grava o texto da tarefa, do diff ou dos logs do teste.
+
+Para retomar propostas entre sessões, acrescente `"chat": { "persistProposals": true }`
+ao `oraculo.config.json`. O Oraculo guarda apenas o diff e os dados de validação
+em `.oraculo/proposals/` depois que `/fazer` passa ou que uma proposta manual é
+revisada. `/retomar` carrega a única proposta pendente ou lista os IDs quando há
+mais de uma. Revise de novo com `/aplicar` antes de confirmar. O registro salvo é
+removido no descarte ou imediatamente antes da tentativa de aplicação, para que
+uma segunda sessão não possa aplicar a mesma proposta.
 
 `ask` e `route` permanecem disponíveis para scripts. No chat, apenas digite
 a tarefa; `/rota <tarefa>` é opcional e explica a seleção sem usar um modelo.

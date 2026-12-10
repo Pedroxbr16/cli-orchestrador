@@ -20,6 +20,7 @@ import { createChatView } from '../terminal/chat-view.js';
 import { createComposer } from '../terminal/composer.js';
 import { terminalText } from '../terminal/markdown.js';
 import { checkMakeBase, prepareMake, testMake } from '../orchestrator/make.js';
+import { consumeProposal, listProposals, readProposal, saveProposal } from '../orchestrator/proposal-store.js';
 import { appendAudit } from '../logger/audit.js';
 import { codexModels } from '../agents/adapters/codex-quotas.js';
 import { openCodeModels } from '../agents/adapters/opencode.js';
@@ -40,6 +41,7 @@ const COMMANDS = [
   ['/uso', 'mostra tokens, contexto e cota do provedor'],
   ['/thinking', 'mostra ou oculta o progresso e os resumos do provedor'],
   ['/aplicar [confirmar|cancelar]', 'revisa ou aplica a última proposta de código'],
+  ['/retomar [id]', 'lista ou carrega uma proposta salva para revisão'],
   ['/fazer <tarefa>', 'planeja e testa em worktree; só aplica após confirmação'],
   ['/iniciar', 'instala os perfis de leitura e suas referências neste projeto'],
   ['/rota [--semantica] <tarefa>', 'explica o perfil escolhido e, se solicitado, consulta o classificador'],
@@ -213,6 +215,21 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
   let lastApplied;
   const proposalEvent = (id, event, details = {}) =>
     appendAudit({ id, workflow: 'proposal', event, ...details }, { cwd }).catch(() => {});
+  const releaseProposal = async () => {
+    if (pendingPatch && !pendingPatch.stored) await proposalEvent(pendingPatch.id, 'discarded');
+    pendingPatch = undefined;
+  };
+  const persistProposal = async (proposal) => {
+    if (!config.chat?.persistProposals || proposal.stored) return;
+    try {
+      await saveProposal(proposal, { cwd });
+      proposal.stored = true;
+      await proposalEvent(proposal.id, 'saved');
+      say(`Proposta salva · /retomar ${proposal.id}`);
+    } catch (error) {
+      say(chalk.yellow(`Proposta disponível só nesta sessão: ${terminalText(error.message)}`));
+    }
+  };
   const route = async (task, semantic) => {
     const report = await routeTask(task, { cwd, executableOnly: interactive, semantic, cancelSignal: running?.signal });
     const previous = report.fallback && report.candidates.find(({ agent }) => agent === previousTurn?.agent);
@@ -290,14 +307,35 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         continue;
       }
       if (text === '/new') {
-        if (pendingPatch) await proposalEvent(pendingPatch.id, 'discarded');
         previousTurn = undefined;
-        pendingPatch = undefined;
+        await releaseProposal();
         lastApplied = undefined;
         usage = createChatUsage();
         view.clearScreen();
         welcomeVisible = false;
         say('Nova conversa · contexto e contador reiniciados.');
+        continue;
+      }
+      if (text === '/retomar' || text.startsWith('/retomar ')) {
+        try {
+          let id = text.slice('/retomar'.length).trim();
+          if (!id) {
+            const ids = await listProposals({ cwd });
+            if (ids.length !== 1) {
+              say(ids.length ? 'Propostas disponíveis:' : 'Não há propostas salvas pendentes.');
+              for (const saved of ids) say(`  /retomar ${saved}`);
+              continue;
+            }
+            [id] = ids;
+          }
+          const saved = await readProposal(id, { cwd });
+          await releaseProposal();
+          pendingPatch = { ...saved, stored: true };
+          await proposalEvent(id, 'resumed');
+          say(`Proposta retomada${saved.tested ? ' (testada em worktree)' : ''}. Digite /aplicar para revisar.`);
+        } catch (error) {
+          say(chalk.red(`Não foi possível retomar: ${terminalText(error.message)}`));
+        }
         continue;
       }
       let make;
@@ -309,8 +347,7 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         }
         try {
           make = { ...await prepareMake({ cwd }), task };
-          if (pendingPatch) await proposalEvent(pendingPatch.id, 'discarded');
-          pendingPatch = undefined;
+          await releaseProposal();
           await proposalEvent(make.id, 'started', { base: make.base });
           say(`1/3 · Planejando. O teste configurado é: ${make.argv.map((arg) => JSON.stringify(arg)).join(' ')}`);
         } catch (error) {
@@ -328,9 +365,14 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
       let generatingPatch = false;
       if (applyRequest || (!make && text.startsWith('/aplicar '))) {
         if (text === '/aplicar cancelar') {
-          if (pendingPatch) await proposalEvent(pendingPatch.id, 'discarded');
-          pendingPatch = undefined;
-          say('Proposta descartada.');
+          try {
+            if (pendingPatch?.stored) await consumeProposal(pendingPatch.id, { cwd });
+            if (pendingPatch) await proposalEvent(pendingPatch.id, 'discarded');
+            pendingPatch = undefined;
+            say('Proposta descartada.');
+          } catch (error) {
+            say(chalk.red(`Não foi possível descartar: ${terminalText(error.message)}`));
+          }
           continue;
         }
         if (text === '/aplicar confirmar' && !pendingPatch?.approval) {
@@ -350,13 +392,20 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
           say('A proposta anterior é só texto. Vou pedir um diff verificável antes de solicitar sua confirmação.');
         } else {
           const confirm = text === '/aplicar confirmar';
-          const { id, diff, tested, approval } = pendingPatch;
+          const { id, diff, tested, baseline, approval, stored } = pendingPatch;
           running = new AbortController();
           try {
             const cancelSignal = running.signal;
             if (tested) await checkMakeBase({ cwd, timeout: tested.timeout, expected: tested, cancelSignal });
             if (confirm) {
-              const { paths } = await applyProposal(diff, { cwd, approval, cancelSignal });
+              const { paths } = await applyProposal(diff, {
+                cwd, approval, cancelSignal,
+                beforeApply: stored ? async () => {
+                  await consumeProposal(id, { cwd });
+                  pendingPatch = undefined;
+                  await proposalEvent(id, 'consumed');
+                } : undefined,
+              });
               lastApplied = paths;
               pendingPatch = undefined;
               await proposalEvent(id, 'applied', { patchHash: approval.patchHash, fileCount: paths.length });
@@ -364,15 +413,14 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
               if (previousTurn) previousTurn.answer =
                 `O Oraculo aplicou o diff após confirmação. Arquivos modificados: ${paths.join(', ')}.\n${previousTurn.answer}`;
             } else {
-              const review = await applyProposal(diff, { cwd, cancelSignal });
-              if (tested && (tested.review.patchHash !== review.patchHash || tested.review.snapshot !== review.snapshot)) {
-                throw new Error('O diff ou os arquivos mudaram desde o teste. Gere uma nova proposta com /fazer.');
-              }
+              const review = await applyProposal(diff, { cwd, baseline, cancelSignal });
               view.answer('```diff\n' + diff + '```', 'Prévia da alteração');
               say(`Arquivos: ${review.paths.map(terminalText).join(', ')}`);
               say('Digite /aplicar confirmar para escrever no checkout ou /aplicar cancelar para descartar.');
               pendingPatch.approval = review;
+              pendingPatch.baseline ??= review;
               await proposalEvent(id, 'reviewed', { patchHash: review.patchHash, fileCount: review.paths.length });
+              await persistProposal(pendingPatch);
             }
           } catch (error) {
             if (pendingPatch) pendingPatch.approval = undefined;
@@ -831,7 +879,7 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
             reasoningEffort: result.reasoningEffort, task: make?.task ?? text, answer: result.output,
           };
           if (!make && diff) {
-            if (pendingPatch) await proposalEvent(pendingPatch.id, 'discarded');
+            await releaseProposal();
             pendingPatch = { diff, id: randomUUID() };
             await proposalEvent(pendingPatch.id, 'proposed', { agent: target });
             say('Proposta recebida. Digite “aplique” ou /aplicar para revisar o diff.');
@@ -867,7 +915,11 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
           previousTurn.answer = `${status}\n${previousTurn.answer}`;
           say(tested.success ? chalk.green(status) : chalk.yellow(status));
           if (tested.success) {
-            pendingPatch = { id: make.id, diff, tested: { base: make.base, branch: make.branch, timeout: make.timeout, review } };
+            pendingPatch = {
+              id: make.id, diff, baseline: review,
+              tested: { base: make.base, branch: make.branch, timeout: make.timeout },
+            };
+            await persistProposal(pendingPatch);
             say('3/3 · Proposta testada. Digite /aplicar para revisar antes de confirmar.');
           }
         }

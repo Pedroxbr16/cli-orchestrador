@@ -25,6 +25,9 @@ export const configSchema = z.object({
   runtime: z.object({
     timeout: z.number().int().min(1).max(2147483647).default(defaults.runtime.timeout),
   }).strict().prefault({}),
+  chat: z.object({
+    persistProposals: z.boolean().default(false),
+  }).strict().optional(),
   routing: z.object({
     semantic: z.object({
       model: z.string().max(200).regex(/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._:/@-]+$/),

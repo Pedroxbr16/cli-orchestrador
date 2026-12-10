@@ -66,7 +66,9 @@ export async function proposalSnapshot(cwd, paths, cancelSignal) {
 }
 
 // Uso interno: a confirmação precisa da revisão exata e não escreve no índice.
-export async function applyProposal(patch, { cwd = process.cwd(), approval, worktree, cancelSignal } = {}) {
+export async function applyProposal(patch, {
+  cwd = process.cwd(), approval, baseline = approval, worktree, cancelSignal, beforeApply,
+} = {}) {
   const config = await loadConfig({ cwd });
   assertPermissions(config, { localWrite: true });
   if (typeof patch !== 'string' || !patch.startsWith('diff --git ') || Buffer.byteLength(patch) > PATCH_LIMIT ||
@@ -94,10 +96,14 @@ export async function applyProposal(patch, { cwd = process.cwd(), approval, work
   }
   const patchHash = digest(patch);
   const snapshot = await proposalSnapshot(worktree ?? cwd, paths, cancelSignal);
-  if (approval && (approval.patchHash !== patchHash || approval.snapshot !== snapshot)) {
+  if (baseline && (baseline.patchHash !== patchHash || baseline.snapshot !== snapshot)) {
     throw patchError('o diff ou os arquivos mudaram desde a revisão. Gere uma nova proposta.');
   }
-  if (approval) cancelSignal?.throwIfAborted();
+  if (approval) {
+    cancelSignal?.throwIfAborted();
+    await beforeApply?.();
+    cancelSignal?.throwIfAborted();
+  }
   await gitApply(approval ? null : '--check');
   return { paths, patchHash, snapshot };
 }

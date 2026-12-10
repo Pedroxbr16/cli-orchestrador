@@ -199,6 +199,57 @@ test('confirmação de /fazer recusa um novo HEAD mesmo com arquivos idênticos'
   assert.equal(await readFile(join(cwd, 'sample.txt'), 'utf8'), 'hello\n');
 });
 
+test('/retomar carrega proposta testada sem repetir testes nem restaurar aprovação', async (t) => {
+  const cwd = await repository(t);
+  await proposeFileChange('hello', 'feito');
+  await writeFile(join(cwd, 'oraculo.config.json'), JSON.stringify({
+    chat: { persistProposals: true },
+    workflow: { test: ['node', '-e', 'console.log("check executado")'] },
+  }));
+  const initial = session(['/fazer tarefa privada', '/sair']);
+  await chatCommand({ agent: 'revisor', cwd, ...initial });
+  const [, id] = /Proposta salva · \/retomar ([\w-]+)/.exec(initial.text());
+  const file = join(cwd, '.oraculo/proposals', `${id}.json`);
+  const saved = await readFile(file, 'utf8');
+  assert.match(saved, /diff --git/);
+  assert.doesNotMatch(saved, /tarefa privada|check executado|approval/);
+  assert.equal(await readFile(join(cwd, 'sample.txt'), 'utf8'), 'hello\n');
+
+  const resume = session(['/retomar', '/aplicar confirmar', '/aplicar', '/aplicar confirmar', '/sair']);
+  await chatCommand({ agent: 'revisor', cwd, ...resume });
+  assert.match(resume.text(), /Proposta retomada \(testada em worktree\)/);
+  assert.match(resume.text(), /Revise o diff com \/aplicar antes de confirmar/);
+  assert.match(resume.text(), /Diff aplicado ao checkout: sample\.txt/);
+  assert.doesNotMatch(resume.text(), /check executado/);
+  await assert.rejects(access(file), { code: 'ENOENT' });
+  await writeFile(join(cwd, 'sample.txt'), 'hello\n');
+  const repeat = session([`/retomar ${id}`, '/aplicar confirmar', '/sair']);
+  await chatCommand({ agent: 'revisor', cwd, ...repeat });
+  assert.match(repeat.text(), /Proposta indisponível/);
+  assert.equal(await readFile(join(cwd, 'sample.txt'), 'utf8'), 'hello\n');
+});
+
+test('retomada e descarte de proposta manual respeitam configuração e snapshot', async (t) => {
+  const cwd = await repository(t);
+  await proposeFileChange('hello', 'feito');
+  const disabled = session(['altere sample.txt', '/aplicar', '/retomar', '/sair']);
+  await chatCommand({ agent: 'revisor', cwd, ...disabled });
+  assert.match(disabled.text(), /habilite chat\.persistProposals/);
+  await assert.rejects(access(join(cwd, '.oraculo/proposals')), { code: 'ENOENT' });
+
+  await writeFile(join(cwd, 'oraculo.config.json'), JSON.stringify({ chat: { persistProposals: true } }));
+  const review = session(['altere sample.txt', '/aplicar', '/sair']);
+  await chatCommand({ agent: 'revisor', cwd, ...review });
+  assert.match(review.text(), /Proposta salva/);
+  await writeFile(join(cwd, 'sample.txt'), 'hello\nmudança local\n');
+  const stale = session(['/retomar', '/aplicar', '/aplicar confirmar', '/aplicar cancelar', '/retomar', '/sair']);
+  await chatCommand({ agent: 'revisor', cwd, ...stale });
+  assert.match(stale.text(), /os arquivos mudaram desde a revisão/);
+  assert.match(stale.text(), /Revise o diff com \/aplicar antes de confirmar/);
+  assert.match(stale.text(), /Não há propostas salvas pendentes/);
+  assert.equal(await readFile(join(cwd, 'sample.txt'), 'utf8'), 'hello\nmudança local\n');
+});
+
 test('chat ignora vazio, ajuda, troca de agente e segue após erro', async (t) => {
   const cwd = await repository(t);
   const { input, output, text } = session(['', '/help', '/agent', '/agent inexistente', '/agent bloqueado', 'oi', '/sair']);
