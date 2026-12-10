@@ -1,4 +1,4 @@
-import { listMemory } from '../memory/memory-manager.js';
+import { listMemory, redact } from '../memory/memory-manager.js';
 import { loadConfig } from '../config/loader.js';
 import { AgentManager } from './agent-manager.js';
 import { inheritedSkills, loadAgent } from './agent-loader.js';
@@ -83,6 +83,17 @@ export async function runAgent(options) {
   if (previous && previous.agent === context.agent && previous.engine === context.engine &&
       previous.model === context.model) {
     context.conversation = { task: previous.task.slice(0, 1500), answer: previous.answer.slice(0, 3500) };
+  }
+  if (options.chatContext) {
+    const { requests, proposal, lastCheck, appliedFiles } = options.chatContext;
+    const relevant = requests.filter(({ engine, model }) => engine === context.engine &&
+      (engine !== 'opencode' || model?.split('/', 1)[0] === context.model?.split('/', 1)[0]));
+    if (context.conversation && relevant.at(-1)?.task === redact(previous.task).slice(0, 500)) relevant.pop();
+    const state = {
+      requests: relevant.length ? relevant.map(({ task }) => task) : undefined,
+      proposal, lastCheck, appliedFiles,
+    };
+    if (Object.values(state).some((value) => value !== undefined)) context.chatState = state;
   }
   return executeAgentRun(prepared, options);
 }

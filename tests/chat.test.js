@@ -286,6 +286,34 @@ test('retomada e descarte de proposta manual respeitam configuração e snapshot
   assert.equal(await readFile(join(cwd, 'sample.txt'), 'utf8'), 'hello\nmudança local\n');
 });
 
+test('chat preserva fatos verificados ao trocar de perfil e limpa o contexto com /new', async (t) => {
+  const cwd = await repository(t);
+  await mkdir(join(cwd, 'agents/revisora'));
+  const original = await readFile(join(cwd, 'agents/revisor/agent.yaml'), 'utf8');
+  await writeFile(join(cwd, 'agents/revisora/agent.yaml'), original.replace('name: revisor', 'name: revisora'));
+  await writeFile(join(cwd, 'agents/revisora/prompt.md'), 'Outras instruções de revisão.\n');
+  await proposeFileChange('hello', 'feito');
+  await configureMake(cwd, ['node', '-e', '']);
+  const codex = join(process.env.PATH.split(':')[0], 'codex');
+  const capture = join(cwd, 'prompts-capturados');
+  await writeFile(codex, (await readFile(codex, 'utf8')).replace(/\nexit 0\n$/, () =>
+    `\nprintf '%s\\000' "$prev" >> "${capture}"\nexit 0\n`));
+
+  const chat = session([
+    '/fazer mude o texto inicial', '/aplicar', '/aplicar confirmar',
+    '/agent revisora', 'qual foi o resultado?', '/new', 'qual foi o resultado?', '/sair',
+  ]);
+  await chatCommand({ agent: 'revisor', cwd, ...chat });
+  const [first, following, reset] = (await readFile(capture, 'utf8')).split('\0');
+  assert.doesNotMatch(first, /CONTEXTO DO CHAT/);
+  assert.match(following, /Outras instruções de revisão/);
+  assert.doesNotMatch(following, /TURNO ANTERIOR DESTE CHAT/);
+  assert.match(following, /"requests":\["mude o texto inicial"\]/);
+  assert.match(following, /"lastCheck":\{[^}]*"status":"passed"[^}]*"files":\["sample.txt"\]/);
+  assert.match(following, /"appliedFiles":\["sample.txt"\]/);
+  assert.doesNotMatch(reset, /CONTEXTO DO CHAT|TURNO ANTERIOR DESTE CHAT/);
+});
+
 test('chat ignora vazio, ajuda, troca de agente e segue após erro', async (t) => {
   const cwd = await repository(t);
   const { input, output, text } = session(['', '/help', '/agent', '/agent inexistente', '/agent bloqueado', 'oi', '/sair']);

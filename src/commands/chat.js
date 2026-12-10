@@ -22,6 +22,7 @@ import { terminalText } from '../terminal/markdown.js';
 import { checkFeedback, checkMakeBase, prepareMake, testMake } from '../orchestrator/make.js';
 import { consumeProposal, listProposals, readProposal, saveProposal } from '../orchestrator/proposal-store.js';
 import { appendAudit } from '../logger/audit.js';
+import { redact } from '../memory/memory-manager.js';
 import { codexModels } from '../agents/adapters/codex-quotas.js';
 import { openCodeModels } from '../agents/adapters/opencode.js';
 import { PROVIDERS, launchProviderLogin, providerLogin, providerStatuses } from './connect.js';
@@ -213,6 +214,18 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
   let previousTurn;
   let pendingPatch;
   let lastApplied;
+  let lastCheck;
+  const recentRequests = [];
+  const chatContext = () => ({
+    requests: recentRequests,
+    lastCheck,
+    appliedFiles: lastApplied,
+    proposal: pendingPatch && {
+      id: pendingPatch.id,
+      status: pendingPatch.approval ? 'reviewed' : pendingPatch.tested ? 'tested' : 'proposed',
+      files: pendingPatch.baseline?.paths,
+    },
+  });
   const proposalEvent = (id, event, details = {}) =>
     appendAudit({ id, workflow: 'proposal', event, ...details }, { cwd }).catch(() => {});
   const releaseProposal = async () => {
@@ -310,6 +323,8 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         previousTurn = undefined;
         await releaseProposal();
         lastApplied = undefined;
+        lastCheck = undefined;
+        recentRequests.length = 0;
         usage = createChatUsage();
         view.clearScreen();
         welcomeVisible = false;
@@ -331,6 +346,9 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
           const saved = await readProposal(id, { cwd });
           await releaseProposal();
           pendingPatch = { ...saved, stored: true };
+          if (saved.tested) lastCheck = {
+            proposalId: id, status: 'passed', base: saved.tested.base, files: saved.baseline.paths,
+          };
           await proposalEvent(id, 'resumed');
           say(`Proposta retomada${saved.tested ? ' (testada em worktree)' : ''}. Digite /aplicar para revisar.`);
         } catch (error) {
@@ -348,6 +366,7 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         try {
           make = { ...await prepareMake({ cwd }), task };
           await releaseProposal();
+          lastCheck = undefined;
           await proposalEvent(make.id, 'started', { base: make.base });
           say(`1/3 · Planejando. O teste configurado é: ${make.argv.map((arg) => JSON.stringify(arg)).join(' ')}`);
         } catch (error) {
@@ -869,7 +888,7 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         const agentOptions = {
           agent: target, cwd, cancelSignal: running.signal,
           knowledgeQuery: make?.task ?? (generatingPatch ? previousTurn?.task : text),
-          terminalMarkdown: pretty || generatingPatch || Boolean(make), gitBase: make?.base,
+          terminalMarkdown: pretty || generatingPatch || Boolean(make), gitBase: make?.base, chatContext: chatContext(),
         };
         const result = await runAgent({ ...agentOptions, prompt, previousTurn, onProgress });
         spinner?.stop();
@@ -893,6 +912,10 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         if (result?.knowledge?.written?.length) say(chalk.dim('Knowledge: ' + result.knowledge.written.join(', ')));
         if (result?.knowledge?.errors?.length) say(chalk.yellow('Aviso de knowledge: ' + result.knowledge.errors.join('; ')));
         hist.push(make?.task ?? text);
+        if (!generatingPatch) {
+          recentRequests.push({ task: redact(make?.task ?? text).slice(0, 500), engine: result.engine, model: result.model });
+          if (recentRequests.length > 3) recentRequests.shift();
+        }
         turns++;
         if (make && !diff) {
           await proposalEvent(make.id, 'rejected', { stage: 'proposal' });
@@ -917,6 +940,10 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
             await proposalEvent(make.id, tested.success ? 'passed' : tested.isCanceled ? 'canceled' : 'failed', {
               stage: 'checks', attempt, exitCode: tested.exitCode, durationMs: tested.duration, patchHash: review.patchHash,
             });
+            lastCheck = {
+              proposalId: make.id, status: tested.success ? 'passed' : tested.isCanceled ? 'canceled' : 'failed',
+              exitCode: tested.exitCode, base: make.base, files: review.paths,
+            };
             previousTurn.answer = `${status}\n${previousTurn.answer}`;
             say(tested.success ? chalk.green(status) : chalk.yellow(status));
             if (tested.success) {

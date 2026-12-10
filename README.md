@@ -33,8 +33,11 @@ com pelo menos um commit e autentique o CLI do provedor.
    e pressione Enter. O banner some ao enviar a primeira tarefa, e o
    chat mostra o perfil que respondeu.
 3. Continue com uma pergunta de acompanhamento, por exemplo `Agora mostre
-   a ideia em uma tabela`. O turno anterior é enviado como referência
-   quando o perfil, engine e modelo continuam os mesmos.
+   a ideia em uma tabela`. A pergunta e a resposta anteriores são enviadas como referência
+   quando o perfil, engine e modelo continuam os mesmos. O chat também leva
+   fatos da sessão, como caminhos revisados, arquivos aplicados e o resultado
+   do último teste, entre perfis. Pedidos recentes entram como trechos curtos
+   somente no mesmo provedor. `/new` limpa esse contexto.
 
 | No chat | O que faz |
 | --- | --- |
