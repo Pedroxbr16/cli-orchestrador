@@ -9,6 +9,7 @@ import { addDocument, listDocuments, removeDocument, selectDocuments } from '../
 import { searchDocuments } from '../src/knowledge/retriever.js';
 import { createAgent } from '../src/agents/agent-loader.js';
 import { prepareAgentRun } from '../src/agents/agent-runner.js';
+import { agentPrompt } from '../src/agents/agent-prompt.js';
 import { loadConfig } from '../src/config/loader.js';
 
 const exec = promisify(execFile);
@@ -49,6 +50,18 @@ test('busca ignora acentos e caixa, ordena relevância e limita contexto', () =>
   const long = searchDocuments([{ id: 'a', text: 'x'.repeat(3000) + ' autenticação', title: 'a' }], 'autenticacao');
   assert.equal(long.length, 1);
   assert.ok(long[0].text.length <= 1200);
+});
+
+test('busca por tarefa ignora linguagem de pedido e preserva a referência local', () => {
+  const documents = [
+    { id: 'global/apresentacao.md', text: 'Como você poderia me mostrar isso? Capítulo inicial.' },
+    { id: 'projects/demo/auth.md', text: '# Referência\n\nAPI com autenticação LDAP.' },
+  ];
+  const results = searchDocuments(documents, 'Como você poderia me mostrar a API?', { task: true });
+  assert.deepEqual(results.map(({ id, source }) => [id, source]), [
+    ['projects/demo/auth.md', { path: 'knowledge/projects/demo/auth.md', line: 1 }],
+  ]);
+  assert.deepEqual(searchDocuments(documents, 'Como assim?', { task: true }), []);
 });
 
 test('recusa traversal, symlinks, binários, arquivo grande e permissões negadas', async (t) => {
@@ -92,6 +105,7 @@ test('contexto inclui só trechos das fontes declaradas como dados de referênci
   assert.equal(context.knowledge.loaded, true);
   assert.equal(context.knowledge.trust, 'reference-data');
   assert.equal(context.knowledge.snippets[0].id, 'global/standards.md');
+  assert.match(agentPrompt(context, context.task), /knowledge\/global\/standards\.md:1:/);
   assert.equal(context.task, 'autenticacao LDAP');
   assert.equal(context.permissions.gitRemote, 'disabled');
   await writeFile(join(cwd, 'agents/backend/agent.yaml'),
@@ -106,6 +120,7 @@ test('CLI importa, busca JSON, lista e remove sem executar agentes', async (t) =
   assert.match((await run(['knowledge', 'list'])).stdout, /global\/standards.md/);
   const result = JSON.parse((await run(['knowledge', 'search', 'autenticacao', '--json'])).stdout);
   assert.equal(result[0].id, 'global/standards.md');
+  assert.deepEqual(result[0].source, { path: 'knowledge/global/standards.md', line: 1 });
   await assert.rejects(run(['knowledge', 'search', 'ldap', '--limit', 'bad']), /Limit/);
   await run(['knowledge', 'remove', 'global/standards.md']);
   assert.match((await run(['knowledge', 'list'])).stdout, /Nenhum documento/);

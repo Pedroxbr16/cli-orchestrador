@@ -14,7 +14,7 @@ export async function knowledgeSearch(query, options = {}) {
   const results = searchDocuments(await listDocuments(options), query, { limit: Number(options.limit ?? 5) });
   if (options.json) console.log(JSON.stringify(results, null, 2));
   else {
-    for (const result of results) console.log(result.id + ':' + result.line + '\n' + result.text + '\n');
+    for (const { source, text } of results) console.log(`${source.path}:${source.line}\n${text}\n`);
     if (!results.length) console.log('Nenhum resultado encontrado.');
   }
   return results;

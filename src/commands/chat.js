@@ -868,6 +868,7 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
           : text;
         const result = await runAgent({
           agent: target, prompt, cwd, cancelSignal: running.signal, previousTurn,
+          knowledgeQuery: make?.task ?? (generatingPatch ? previousTurn?.task : text),
           terminalMarkdown: pretty || generatingPatch || Boolean(make), onProgress, gitBase: make?.base,
         });
         spinner?.stop();

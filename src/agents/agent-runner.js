@@ -10,7 +10,7 @@ import { searchDocuments } from '../knowledge/retriever.js';
 import { automaticKnowledgeDocuments, extractAgentKnowledge, persistAgentKnowledge } from '../knowledge/agent-knowledge.js';
 import { appendAudit } from '../logger/audit.js';
 
-export async function prepareAgentRun({ agent, prompt, cwd = process.cwd() }) {
+export async function prepareAgentRun({ agent, prompt, knowledgeQuery = prompt, cwd = process.cwd() }) {
   const config = await loadConfig({ cwd });
   if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('O prompt não pode estar vazio.');
   requireAccess(config.permissions.filesystem, false, 'filesystem');
@@ -49,7 +49,7 @@ export async function prepareAgentRun({ agent, prompt, cwd = process.cwd() }) {
       automatic: automaticEnabled,
       loaded: true,
       sources: documents.map(({ id }) => id),
-      snippets: searchDocuments(documents, prompt),
+      snippets: searchDocuments(documents, knowledgeQuery, { task: true }),
       trust: 'reference-data',
     };
   } else {

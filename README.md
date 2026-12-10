@@ -118,6 +118,10 @@ escolher um perfil, o Oraculo usa a rota local. Para testar explicitamente, use
 Perfis podem declarar `routing.when`, `routing.avoid` e até três `routing.examples`
 no `agent.yaml` para explicar quando suas skills se aplicam.
 
+A recuperação de knowledge usa os termos do pedido e inclui o caminho e a
+linha inicial de cada trecho. Veja as referências com `oraculo knowledge search "<consulta>"`.
+A busca de knowledge usa os documentos locais do projeto.
+
 ### Conectar provedores pelo chat
 
 Abra `/connect` e escolha uma opção, ou use `/connect codex`,

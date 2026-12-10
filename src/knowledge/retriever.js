@@ -4,11 +4,24 @@ function normalize(text) {
   return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 }
 
-export function searchDocuments(documents, query, { limit = 5, maxChars = 6000 } = {}) {
+const commonWords = new Set((
+  'a ao aos as com como da das de do dos e em entre essa esse esta este eu isso me meu minha na nas no nos o os ' +
+  'ou para pela pelas pelo pelos por qual quais quando que se sem ser sobre um uma voce pode poderia preciso quero ' +
+  'diga dizer explique explicar mostre mostrar ' +
+  'an and are can could do does for from how in is it me of on or please should show tell that the this to what when with would you'
+).split(' '));
+
+function words(text) {
+  return normalize(text).match(/[\p{L}\p{N}_-]*[\p{L}\p{N}][\p{L}\p{N}_-]*/gu) ?? [];
+}
+
+export function searchDocuments(documents, query, { limit = 5, maxChars = 6000, task = false } = {}) {
   if (typeof query !== 'string' || query.length > 4096) throw knowledgeError('Consulta deve ser texto com até 4096 caracteres.');
-  const terms = [...new Set(normalize(query).match(/[\p{L}\p{N}_-]+/gu) ?? [])];
-  if (!terms.length) throw knowledgeError('Informe ao menos uma palavra para buscar.');
+  const unique = [...new Set(words(query))];
+  const terms = task ? unique.filter((term) => !commonWords.has(term)).slice(0, 24) : unique;
   if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw knowledgeError('Limit deve ser um inteiro entre 1 e 20.');
+  if (!task && !terms.length) throw knowledgeError('Informe ao menos uma palavra para buscar.');
+  if (!terms.length) return [];
   const results = [];
   for (const doc of documents) {
     const lines = doc.text.split('\n');
@@ -33,8 +46,16 @@ export function searchDocuments(documents, query, { limit = 5, maxChars = 6000 }
     if (text) windows.push({ text, line: lineNumber });
     for (const window of windows) {
       const normalized = normalize(window.text);
-      const score = terms.filter((term) => normalized.includes(term)).length;
-      if (score) results.push({ id: doc.id, title: doc.title, ...window, score });
+      const exact = new Set(words(window.text));
+      let score = 0;
+      for (const term of terms) {
+        if (exact.has(term)) score += 2;
+        else if (term.length >= 5 && normalized.includes(term)) score++;
+      }
+      if (score) results.push({
+        id: doc.id, title: doc.title, ...window, score,
+        source: { path: `knowledge/${doc.id}`, line: window.line },
+      });
     }
   }
   results.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id) || a.line - b.line);
