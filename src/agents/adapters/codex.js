@@ -156,7 +156,7 @@ export class CodexAdapter {
     const tag = `${String(context.agent).slice(0, 52)}-ask-${randomBytes(3).toString('hex')}`;
     // A worktree e a auditoria exigem filesystem do projeto em read-write;
     // o AGENT permanece read-only (permissões efetivas acima).
-    const created = await createWorktree(tag, { cwd });
+    const created = await createWorktree(tag, { cwd, base: context.gitBase });
     const worktree = resolve(cwd, created.path);
     const scratch = await mkdtemp(join(tmpdir(), 'oraculo-codex-'));
     const outFile = join(scratch, 'answer.md');

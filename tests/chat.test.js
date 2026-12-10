@@ -84,9 +84,8 @@ test('chat responde turnos e encerra com /sair', async (t) => {
   assert.match(text(), /Sessão encerrada \(1 turno\(s\)\)/);
 });
 
-test('chat revisa antes de aplicar e /fazer executa o teste depois de gravar o diff', async (t) => {
-  const cwd = await repository(t);
-  const diff = (before, after) => [
+async function proposeFileChange(before, after) {
+  const diff = [
     '```diff',
     'diff --git a/sample.txt b/sample.txt',
     '--- a/sample.txt',
@@ -97,11 +96,15 @@ test('chat revisa antes de aplicar e /fazer executa o teste depois de gravar o d
     '```',
   ];
   const codex = join(process.env.PATH.split(':')[0], 'codex');
-  const propose = (before, after) => writeFile(codex, FAKE.replace(
+  await writeFile(codex, FAKE.replace(
     /^printf 'resposta simulada.*$/m,
-    () => `cat > "$out" <<'PROPOSAL'\n${diff(before, after).join('\n')}\nPROPOSAL`,
+    () => `cat > "$out" <<'PROPOSAL'\n${diff.join('\n')}\nPROPOSAL`,
   ));
-  await propose('hello', 'revisado');
+}
+
+test('chat revisa antes de aplicar uma proposta manual', async (t) => {
+  const cwd = await repository(t);
+  await proposeFileChange('hello', 'revisado');
 
   const review = session(['altere sample.txt', '/aplicar confirmar', '/aplicar', '/sair']);
   await chatCommand({ agent: 'revisor', cwd, ...review });
@@ -113,16 +116,87 @@ test('chat revisa antes de aplicar e /fazer executa o teste depois de gravar o d
   await chatCommand({ agent: 'revisor', cwd, ...confirm });
   assert.match(confirm.text(), /Diff aplicado ao checkout: sample\.txt/);
   assert.equal(await readFile(join(cwd, 'sample.txt'), 'utf8'), 'revisado\n');
+  assert.equal((await exec('git', ['diff', '--cached', '--name-only'], { cwd })).stdout, '');
+});
 
-  await propose('revisado', 'feito');
-  await writeFile(join(cwd, 'oraculo.config.json'), JSON.stringify({
-    workflow: { test: ['grep', '-qx', 'feito', 'sample.txt'] },
-  }));
-  const make = session(['/fazer altere sample.txt', '/sair']);
+async function configureMake(cwd, argv) {
+  await writeFile(join(cwd, 'oraculo.config.json'), JSON.stringify({ workflow: { test: argv } }));
+}
+
+test('/fazer testa em worktree e exige revisão e confirmação no checkout', async (t) => {
+  const cwd = await repository(t);
+  await proposeFileChange('hello', 'feito');
+  await configureMake(cwd, ['node', '-e',
+    'const {readFileSync}=require("node:fs"); if (readFileSync("sample.txt","utf8")!=="feito\\n" || ' +
+    'readFileSync("../../sample.txt","utf8")!=="hello\\n") process.exit(1);']);
+  const make = session([
+    '/fazer altere sample.txt', '/aplicar confirmar', '/aplicar', '/aplicar confirmar', '/sair',
+  ]);
   await chatCommand({ agent: 'revisor', cwd, ...make });
-  assert.match(make.text(), /Testes passaram/);
+  assert.match(make.text(), /Testes passaram na worktree/);
+  assert.match(make.text(), /Revise o diff com \/aplicar antes de confirmar/);
+  assert.match(make.text(), /Diff aplicado ao checkout: sample\.txt/);
   assert.equal(await readFile(join(cwd, 'sample.txt'), 'utf8'), 'feito\n');
   assert.equal((await exec('git', ['diff', '--cached', '--name-only'], { cwd })).stdout, '');
+  assert.doesNotMatch((await exec('git', ['worktree', 'list'], { cwd })).stdout, /make-/);
+  assert.equal((await exec('git', ['branch', '--list', 'wt/make-*'], { cwd })).stdout, '');
+  const audit = (await readFile(join(cwd, '.oraculo/logs/agents.jsonl'), 'utf8')).trim().split('\n')
+    .map((line) => JSON.parse(line)).filter(({ workflow }) => workflow === 'proposal');
+  assert.deepEqual(audit.map(({ event }) => event), ['started', 'profile-selected', 'checking', 'passed', 'reviewed', 'applied']);
+  assert.equal(new Set(audit.map(({ id }) => id)).size, 1);
+  assert.equal(audit[3].patchHash, audit[5].patchHash);
+  assert.doesNotMatch(JSON.stringify(audit), /altere sample|diff --git/);
+});
+
+test('/fazer com teste falho não aplica a proposta nem deixa worktree temporária', async (t) => {
+  const cwd = await repository(t);
+  await proposeFileChange('hello', 'feito');
+  await configureMake(cwd, ['node', '-e', 'process.exit(7)']);
+  const make = session(['/fazer altere sample.txt', '/aplicar confirmar', '/sair']);
+  await chatCommand({ agent: 'revisor', cwd, ...make });
+  assert.match(make.text(), /Testes falharam/);
+  assert.match(make.text(), /Revise o diff com \/aplicar antes de confirmar/);
+  assert.equal(await readFile(join(cwd, 'sample.txt'), 'utf8'), 'hello\n');
+  assert.doesNotMatch((await exec('git', ['worktree', 'list'], { cwd })).stdout, /make-/);
+});
+
+async function confirmAfterReview(cwd, task, changeCheckout) {
+  const input = new PassThrough();
+  let transcript = '';
+  const output = new Writable({
+    write(chunk, _encoding, callback) {
+      const line = chunk.toString();
+      transcript += line;
+      if (line.startsWith('Digite /aplicar confirmar')) {
+        changeCheckout().then(
+          () => input.end('/aplicar confirmar\n/sair\n'), (error) => input.destroy(error),
+        );
+      }
+      callback();
+    },
+  });
+  input.write(`${task}\n/aplicar\n`);
+  await chatCommand({ agent: 'revisor', cwd, input, output });
+  return transcript;
+}
+
+test('confirmação recusa arquivo que mudou depois da revisão', async (t) => {
+  const cwd = await repository(t);
+  await proposeFileChange('hello', 'feito');
+  const transcript = await confirmAfterReview(cwd, 'altere sample.txt', () =>
+    writeFile(join(cwd, 'sample.txt'), 'hello\nmudança local\n'));
+  assert.match(transcript, /os arquivos mudaram desde a revisão/);
+  assert.equal(await readFile(join(cwd, 'sample.txt'), 'utf8'), 'hello\nmudança local\n');
+});
+
+test('confirmação de /fazer recusa um novo HEAD mesmo com arquivos idênticos', async (t) => {
+  const cwd = await repository(t);
+  await proposeFileChange('hello', 'feito');
+  await configureMake(cwd, ['node', '-e', '']);
+  const transcript = await confirmAfterReview(cwd, '/fazer altere sample.txt', () =>
+    exec('git', ['commit', '--allow-empty', '-m', 'nova base'], { cwd }));
+  assert.match(transcript, /O checkout mudou desde o teste/);
+  assert.equal(await readFile(join(cwd, 'sample.txt'), 'utf8'), 'hello\n');
 });
 
 test('chat ignora vazio, ajuda, troca de agente e segue após erro', async (t) => {

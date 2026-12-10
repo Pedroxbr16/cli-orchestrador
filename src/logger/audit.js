@@ -4,8 +4,8 @@ import { loadConfig } from '../config/loader.js';
 import { requireAccess } from '../permissions/policies.js';
 import { safePath } from '../knowledge/knowledge-manager.js';
 
-// Append-only audit trail for engine executions. Never records prompt text,
-// answers, tokens or credentials — only execution metadata.
+// Append-only audit trail for engines and proposal workflows. Records metadata,
+// without prompt text, answers, tokens or credentials.
 export async function appendAudit(entry, { cwd = process.cwd() } = {}) {
   const config = await loadConfig({ cwd });
   requireAccess(config.permissions.filesystem, true, 'filesystem');

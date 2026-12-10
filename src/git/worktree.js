@@ -98,10 +98,13 @@ export async function listWorktrees({ cwd = process.cwd() } = {}) {
   return parsePorcelain(result.stdout);
 }
 
-export async function createWorktree(name, { cwd = process.cwd(), branch, dryRun = false } = {}) {
+export async function createWorktree(name, { cwd = process.cwd(), branch, base, dryRun = false } = {}) {
   const config = await loadConfig({ cwd });
   validateWorktreeName(name);
   const targetBranch = branch === undefined ? `wt/${name}` : validateWorktreeBranch(branch);
+  if (base !== undefined && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base)) {
+    throw policyError('a base da worktree deve ser um hash de commit completo.');
+  }
   const path = worktreePath(cwd, name);
   await ensureParentNotSymlink(cwd);
   assertPermissions(config, { localWrite: true });
@@ -116,7 +119,9 @@ export async function createWorktree(name, { cwd = process.cwd(), branch, dryRun
   }
   // Sempre cria uma branch nova (-b): reutilizar branch existente falha com
   // erro explícito do Git em vez de comportamento ambíguo.
-  const result = await runGit({ args: ['worktree', 'add', '-b', targetBranch, '--', path] }, { cwd, timeout: config.runtime.timeout });
+  const result = await runGit({
+    args: ['worktree', 'add', '-b', targetBranch, '--', path, ...(base ? [base] : [])],
+  }, { cwd, timeout: config.runtime.timeout });
   if (!result.success) throw gitError('add', result);
   return { ...plan, created: true };
 }

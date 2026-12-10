@@ -1,4 +1,6 @@
-import { lstat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { constants } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { loadConfig } from '../config/loader.js';
 import { safePath } from '../knowledge/knowledge-manager.js';
@@ -22,7 +24,11 @@ export function extractProposal(text) {
   return patches[0].replace(/\r\n/g, '\n');
 }
 
-async function inspectPath(cwd, name) {
+function digest(text) {
+  return createHash('sha256').update(text).digest('hex');
+}
+
+async function fingerprint(cwd, name, signal) {
   const parts = name.split('/');
   if (parts.some((part) => !part || part === '.' || part === '..' ||
       /^(?:\.git|\.oraculo|\.env(?:\..*)?)$/i.test(part) || /[\u0000-\u001f\u007f\\:]/.test(part)) ||
@@ -30,17 +36,37 @@ async function inspectPath(cwd, name) {
     throw patchError('o diff contém um caminho protegido ou inválido.');
   }
   const path = await safePath(cwd, resolve(cwd, name), { missing: true });
+  let file;
   try {
-    const info = await lstat(path);
-    if (!info.isFile() || info.nlink !== 1) throw patchError(`o destino não é um arquivo regular independente: ${name}`);
+    const before = await lstat(path);
+    if (!before.isFile() || before.nlink !== 1) throw patchError(`o destino não é um arquivo regular independente: ${name}`);
+    file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const info = await file.stat();
+    if (info.ino !== before.ino || info.dev !== before.dev || info.nlink !== 1) {
+      throw patchError(`o destino mudou durante a leitura: ${name}`);
+    }
+    const hash = createHash('sha256');
+    for await (const chunk of file.createReadStream({ autoClose: false, signal })) hash.update(chunk);
+    return `${info.mode}:${hash.digest('hex')}`;
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
+    return null;
+  } finally {
+    await file?.close();
   }
 }
 
-// A chamada só é usada pela revisão de um diff escolhido pelo usuário.
-// Não expõe `git apply` como comando genérico aos agentes nem escreve no índice.
-export async function applyProposal(patch, { cwd = process.cwd(), confirm = false, cancelSignal } = {}) {
+export async function proposalSnapshot(cwd, paths, cancelSignal) {
+  const files = [];
+  for (const path of paths) {
+    cancelSignal?.throwIfAborted();
+    files.push([path, await fingerprint(cwd, path, cancelSignal)]);
+  }
+  return digest(JSON.stringify(files));
+}
+
+// Uso interno: a confirmação precisa da revisão exata e não escreve no índice.
+export async function applyProposal(patch, { cwd = process.cwd(), approval, worktree, cancelSignal } = {}) {
   const config = await loadConfig({ cwd });
   assertPermissions(config, { localWrite: true });
   if (typeof patch !== 'string' || !patch.startsWith('diff --git ') || Buffer.byteLength(patch) > PATCH_LIMIT ||
@@ -52,6 +78,7 @@ export async function applyProposal(patch, { cwd = process.cwd(), confirm = fals
   const gitApply = async (flag) => {
     const result = await runGit({
       args: ['apply', '--whitespace=nowarn', ...(flag ? [flag] : []), ...(flag === '--numstat' ? ['-z'] : []), '-'],
+      applyWorktree: worktree,
     }, { cwd, timeout: config.runtime.timeout, input: patch, cancelSignal });
     if (!result.success) throw patchError(result.stderr.trim().slice(0, 600) || 'o diff não se aplica ao checkout atual.');
     return result.stdout;
@@ -65,7 +92,12 @@ export async function applyProposal(patch, { cwd = process.cwd(), confirm = fals
   if (!paths.length || paths.length > FILE_LIMIT || new Set(paths).size !== paths.length) {
     throw patchError('o diff precisa ter de 1 a 40 arquivos de destino distintos.');
   }
-  for (const name of paths) await inspectPath(cwd, name);
-  await gitApply(confirm ? null : '--check');
-  return paths;
+  const patchHash = digest(patch);
+  const snapshot = await proposalSnapshot(worktree ?? cwd, paths, cancelSignal);
+  if (approval && (approval.patchHash !== patchHash || approval.snapshot !== snapshot)) {
+    throw patchError('o diff ou os arquivos mudaram desde a revisão. Gere uma nova proposta.');
+  }
+  if (approval) cancelSignal?.throwIfAborted();
+  await gitApply(approval ? null : '--check');
+  return { paths, patchHash, snapshot };
 }

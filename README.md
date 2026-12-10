@@ -6,9 +6,9 @@ conversa ali. O modo automático escolhe um perfil pelo assunto. As
 respostas podem trazer tabelas, listas, blocos de código e diffs.
 
 O Oraculo usa **OpenAI via Codex**, **Anthropic via Claude Code** e
-**OpenCode V2 via API de texto**. Os agentes podem analisar, planejar e
-propor mudanças; a execução atual é **somente leitura**, sem aplicar
-edições ao projeto.
+**OpenCode V2 via API de texto**. Os agentes trabalham em **somente leitura**:
+analisam, planejam e propõem mudanças. O Oraculo valida as propostas e só
+escreve no checkout após confirmação.
 
 ## Instalação
 
@@ -47,7 +47,7 @@ com pelo menos um commit e autentique o CLI do provedor.
 | `/uso` | Mostra tokens, janela de contexto e cota, quando disponíveis |
 | `/thinking` | Mostra ou oculta o progresso e os resumos do provedor neste chat |
 | `/aplicar` | Revisa o diff proposto; use `/aplicar confirmar` para gravar ou `/aplicar cancelar` para descartar |
-| `/fazer <tarefa>` | Pede um plano e um diff, aplica a proposta e roda o teste configurado |
+| `/fazer <tarefa>` | Pede um plano e um diff, testa em worktree e deixa a proposta disponível para revisão |
 | `/agent config <perfil>` | Consulta engine, modelo e esforço do perfil |
 | `/sair` | Encerra o chat |
 | Tab / ↑ / Esc | Completa comandos, recupera entradas ou interrompe o turno em andamento |
@@ -72,9 +72,15 @@ oficiais que o Codex envia, quando disponíveis. O Claude Code informa
 progresso sem exibir deltas de pensamento; a API de texto do OpenCode V2
 fornece somente a resposta final, então o chat mostra o indicador de espera.
 
-`/aplicar` e `/fazer` escrevem no checkout sem criar commit. `/fazer` exige
+`/fazer` exige uma base Git sem mudanças nos arquivos rastreados e
 `workflow.test` no `oraculo.config.json`, como `["npm", "--ignore-scripts", "test"]`.
-Se os testes falharem, o diff permanece no checkout para ajuste.
+O comando roda em uma worktree temporária criada do commit analisado, sem copiar
+arquivos locais não rastreados. Configure um comando de teste confiável:
+a worktree separa os checkouts, mas o processo mantém o acesso do seu usuário.
+Se o teste passar, use `/aplicar` para revisar e `/aplicar confirmar` para escrever
+no checkout, sem criar commit. Mudanças na base ou nos arquivos revisados
+invalidam a aprovação. A auditoria em `.oraculo/logs/agents.jsonl` associa os
+eventos por ID e não grava o texto da tarefa, do diff ou dos logs do teste.
 
 `ask` e `route` permanecem disponíveis para scripts. No chat, apenas digite
 a tarefa; `/rota <tarefa>` é opcional e explica a seleção sem usar um modelo.

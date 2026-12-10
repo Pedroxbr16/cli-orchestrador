@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline';
 
 // Internal transport. User commands must go through executor.js.
 export async function runProcess(command, args, {
-  cwd = process.cwd(), timeout = 300000, env, cancelSignal, onStdoutLine, input,
+  cwd = process.cwd(), timeout = 300000, env, cancelSignal, onStdoutLine, input, cleanupGroup = false,
 } = {}) {
   const started = performance.now();
   const controller = new AbortController();
@@ -61,6 +61,6 @@ export async function runProcess(command, args, {
     process.removeListener('SIGINT', cancel);
     process.removeListener('SIGTERM', cancel);
     cancelSignal?.removeEventListener('abort', cancel);
-    if (failed) killGroup();
+    if (failed || cleanupGroup) killGroup();
   }
 }

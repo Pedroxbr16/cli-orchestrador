@@ -60,3 +60,33 @@ test('init instala os especialistas e o router reconhece tarefas de cada área',
   assert.ok(context.knowledge.snippets.some(({ id, text }) =>
     id === 'global/especialidades/frontend.md' && text.includes('https://www.w3.org/')));
 });
+
+test('linha de base do roteamento automático com os perfis distribuídos', async (t) => {
+  const cwd = join(import.meta.dirname, '..');
+  const cases = [
+    ['frontend', 'O layout fica espremido quando abro o painel no celular.'],
+    ['frontend', 'O foco some ao navegar pela interface usando Tab.'],
+    ['frontend', 'O CSS do botão está sobrescrevendo os estilos do modal.'],
+    ['backend', 'O webhook entrega o mesmo evento duas vezes.'],
+    ['backend', 'Clientes antigos ainda precisam do campo anterior no contrato da API.'],
+    ['backend', 'Precisamos reprocessar as mensagens que ficaram presas na fila.'],
+    ['infra', 'O rollback falha quando a versão anterior não está no registro.'],
+    ['infra', 'Os jobs no GitHub Actions não estão compartilhando o cache.'],
+    ['infra', 'O Terraform quer recriar um recurso em toda execução.'],
+    ['security', 'A autenticação deixa a sessão ativa depois do logout.'],
+    ['security', 'Quais os riscos de aceitar tokens OAuth de múltiplos emissores?'],
+    ['architect', 'Desenhe a arquitetura de um serviço com dois consumidores independentes.'],
+    ['reviewer', 'Revise este diff e aponte possíveis regressões.'],
+    ['developer', 'Corrija o cálculo de arredondamento em valores negativos.', true],
+    ['developer', 'Implemente o arredondamento em valores negativos.'],
+    ['developer', 'Olá, por onde começo?', true],
+  ];
+  for (const [expected, task, fallback = false] of cases) {
+    await t.test(task, async () => {
+      const report = await routeTask(task, { cwd, executableOnly: true });
+      assert.equal(report.selected.agent, expected);
+      assert.equal(report.fallback, fallback);
+      assert.ok(report.selected.reasons.length);
+    });
+  }
+});

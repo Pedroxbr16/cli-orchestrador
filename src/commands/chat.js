@@ -1,4 +1,5 @@
 import readline from 'node:readline';
+import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -18,7 +19,8 @@ import { createChatUsage } from '../terminal/chat-usage.js';
 import { createChatView } from '../terminal/chat-view.js';
 import { createComposer } from '../terminal/composer.js';
 import { terminalText } from '../terminal/markdown.js';
-import { prepareMake, testMake } from '../orchestrator/make.js';
+import { checkMakeBase, prepareMake, testMake } from '../orchestrator/make.js';
+import { appendAudit } from '../logger/audit.js';
 import { codexModels } from '../agents/adapters/codex-quotas.js';
 import { openCodeModels } from '../agents/adapters/opencode.js';
 import { PROVIDERS, launchProviderLogin, providerLogin, providerStatuses } from './connect.js';
@@ -38,7 +40,7 @@ const COMMANDS = [
   ['/uso', 'mostra tokens, contexto e cota do provedor'],
   ['/thinking', 'mostra ou oculta o progresso e os resumos do provedor'],
   ['/aplicar [confirmar|cancelar]', 'revisa ou aplica a última proposta de código'],
-  ['/fazer <tarefa>', 'autoriza planejar, aplicar o diff e rodar o teste configurado'],
+  ['/fazer <tarefa>', 'planeja e testa em worktree; só aplica após confirmação'],
   ['/iniciar', 'instala os perfis de leitura e suas referências neste projeto'],
   ['/rota <tarefa>', 'mostra a especialidade e o perfil que receberiam uma tarefa'],
   ['/agents', 'lista perfis, engines, modelos e permissões'],
@@ -209,6 +211,8 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
   let previousTurn;
   let pendingPatch;
   let lastApplied;
+  const proposalEvent = (id, event, details = {}) =>
+    appendAudit({ id, workflow: 'proposal', event, ...details }, { cwd }).catch(() => {});
   const route = async (task) => {
     const report = await routeTask(task, { cwd, executableOnly: interactive });
     const previous = report.fallback && report.candidates.find(({ agent }) => agent === previousTurn?.agent);
@@ -286,6 +290,7 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         continue;
       }
       if (text === '/new') {
+        if (pendingPatch) await proposalEvent(pendingPatch.id, 'discarded');
         previousTurn = undefined;
         pendingPatch = undefined;
         lastApplied = undefined;
@@ -299,12 +304,14 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
       if (text === '/fazer' || text.startsWith('/fazer ')) {
         const task = text.slice('/fazer'.length).trim();
         if (!task) {
-          say('Uso: /fazer <tarefa>. Aplica um diff e executa workflow.test neste projeto.');
+          say('Uso: /fazer <tarefa>. Testa a proposta em worktree com workflow.test.');
           continue;
         }
         try {
           make = { ...await prepareMake({ cwd }), task };
+          if (pendingPatch) await proposalEvent(pendingPatch.id, 'discarded');
           pendingPatch = undefined;
+          await proposalEvent(make.id, 'started', { base: make.base });
           say(`1/3 · Planejando. O teste configurado é: ${make.argv.map((arg) => JSON.stringify(arg)).join(' ')}`);
         } catch (error) {
           say(chalk.red(`Não foi possível iniciar /fazer: ${error.message}`));
@@ -321,11 +328,12 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
       let generatingPatch = false;
       if (applyRequest || (!make && text.startsWith('/aplicar '))) {
         if (text === '/aplicar cancelar') {
+          if (pendingPatch) await proposalEvent(pendingPatch.id, 'discarded');
           pendingPatch = undefined;
           say('Proposta descartada.');
           continue;
         }
-        if (text === '/aplicar confirmar' && !pendingPatch?.reviewed) {
+        if (text === '/aplicar confirmar' && !pendingPatch?.approval) {
           say('Revise o diff com /aplicar antes de confirmar.');
           continue;
         }
@@ -342,23 +350,33 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
           say('A proposta anterior é só texto. Vou pedir um diff verificável antes de solicitar sua confirmação.');
         } else {
           const confirm = text === '/aplicar confirmar';
-          pendingPatch.reviewed = false;
+          const { id, diff, tested, approval } = pendingPatch;
           running = new AbortController();
           try {
-            const files = await applyProposal(pendingPatch.diff, { cwd, confirm, cancelSignal: running.signal });
+            const cancelSignal = running.signal;
+            if (tested) await checkMakeBase({ cwd, timeout: tested.timeout, expected: tested, cancelSignal });
             if (confirm) {
-              lastApplied = files;
+              const { paths } = await applyProposal(diff, { cwd, approval, cancelSignal });
+              lastApplied = paths;
               pendingPatch = undefined;
-              say(`Diff aplicado ao checkout: ${files.map(terminalText).join(', ')}.`);
+              await proposalEvent(id, 'applied', { patchHash: approval.patchHash, fileCount: paths.length });
+              say(`Diff aplicado ao checkout: ${paths.map(terminalText).join(', ')}.`);
               if (previousTurn) previousTurn.answer =
-                `O Oraculo aplicou o diff após confirmação. Arquivos modificados: ${files.join(', ')}.\n${previousTurn.answer}`;
+                `O Oraculo aplicou o diff após confirmação. Arquivos modificados: ${paths.join(', ')}.\n${previousTurn.answer}`;
             } else {
-              view.answer('```diff\n' + pendingPatch.diff + '```', 'Prévia da alteração');
-              say(`Arquivos: ${files.map(terminalText).join(', ')}`);
+              const review = await applyProposal(diff, { cwd, cancelSignal });
+              if (tested && (tested.review.patchHash !== review.patchHash || tested.review.snapshot !== review.snapshot)) {
+                throw new Error('O diff ou os arquivos mudaram desde o teste. Gere uma nova proposta com /fazer.');
+              }
+              view.answer('```diff\n' + diff + '```', 'Prévia da alteração');
+              say(`Arquivos: ${review.paths.map(terminalText).join(', ')}`);
               say('Digite /aplicar confirmar para escrever no checkout ou /aplicar cancelar para descartar.');
-              pendingPatch.reviewed = true;
+              pendingPatch.approval = review;
+              await proposalEvent(id, 'reviewed', { patchHash: review.patchHash, fileCount: review.paths.length });
             }
           } catch (error) {
+            if (pendingPatch) pendingPatch.approval = undefined;
+            await proposalEvent(id, running.signal.aborted ? 'canceled' : 'rejected', { stage: confirm ? 'apply' : 'review' });
             say(chalk.red(`Não foi possível ${confirm ? 'aplicar' : 'validar'} o diff: ${terminalText(error.message)}`));
           } finally {
             running = null;
@@ -772,10 +790,11 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
           else say(selection);
         }
         if (!engine && pretty) engine = (await manager.resolveAgent(target, { cwd })).definition?.engine;
+        if (make) await proposalEvent(make.id, 'profile-selected', { agent: target, automatic: auto });
         running.signal.throwIfAborted();
         const prompt = make
           ? `${make.task}\n\nFLUXO /fazer: comece com um plano curto em até três itens; depois entregue um único diff Git aplicável. ` +
-            'O Oraculo vai aplicar o diff e rodar o comando de teste configurado. Não declare aplicação ou testes como já executados.'
+            'O Oraculo vai testar o diff numa worktree e pedir aprovação antes de aplicar ao checkout. Não declare aplicação ou testes como já executados.'
           : generatingPatch
           ? 'Transforme a proposta da mensagem anterior em um diff unificado Git completo. ' +
             'Confira o estado atual dos arquivos, entregue um único bloco ```diff``` aplicável e não alegue que houve escrita. ' +
@@ -783,7 +802,7 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
           : text;
         const result = await runAgent({
           agent: target, prompt, cwd, cancelSignal: running.signal, previousTurn,
-          terminalMarkdown: pretty || generatingPatch || Boolean(make), onProgress,
+          terminalMarkdown: pretty || generatingPatch || Boolean(make), onProgress, gitBase: make?.base,
         });
         spinner?.stop();
         const diff = extractProposal(result.output);
@@ -793,12 +812,12 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
             agent: target, engine: result.engine, model: result.model, actualModel: result.actualModel,
             reasoningEffort: result.reasoningEffort, task: make?.task ?? text, answer: result.output,
           };
-          if (make && !diff) {
-            say('A proposta não contém um diff Git aplicável. Nenhum arquivo alterado; testes não executados.');
-          } else if (diff) {
-            pendingPatch = { diff, reviewed: false };
-            if (!make) say('Proposta recebida. Digite “aplique” ou /aplicar para revisar o diff.');
-          } else if (generatingPatch) {
+          if (!make && diff) {
+            if (pendingPatch) await proposalEvent(pendingPatch.id, 'discarded');
+            pendingPatch = { diff, id: randomUUID() };
+            await proposalEvent(pendingPatch.id, 'proposed', { agent: target });
+            say('Proposta recebida. Digite “aplique” ou /aplicar para revisar o diff.');
+          } else if (generatingPatch && !diff) {
             say('Nenhum diff aplicável foi entregue. Nenhum arquivo foi alterado.');
           }
         }
@@ -807,21 +826,32 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         if (result?.knowledge?.errors?.length) say(chalk.yellow('Aviso de knowledge: ' + result.knowledge.errors.join('; ')));
         hist.push(make?.task ?? text);
         turns++;
+        if (make && !diff) {
+          await proposalEvent(make.id, 'rejected', { stage: 'proposal' });
+          say('A proposta não contém um diff Git aplicável. Testes não executados.');
+        }
         if (make && diff) {
-          say('2/3 · Validando e aplicando o diff ao checkout.');
-          const files = await applyProposal(diff, { cwd, confirm: true, cancelSignal: running.signal });
-          lastApplied = files;
-          pendingPatch = undefined;
-          previousTurn.answer = `Diff aplicado pelo Oraculo: ${files.join(', ')}.\n${previousTurn.answer}`;
-          say(`3/3 · Rodando testes. Arquivos alterados: ${files.map(terminalText).join(', ')}.`);
-          const tested = await testMake(make, { cwd, cancelSignal: running.signal });
-          const details = terminalText([tested.stdout, tested.stderr].filter(Boolean).join('\n')).trim().slice(-4500);
-          if (details) say(details);
-          const status = tested.success ? 'Testes passaram.' : tested.isCanceled
-            ? 'Testes cancelados. O diff permanece no checkout.'
-            : `Testes falharam (${tested.code ?? tested.exitCode}). O diff permanece no checkout.`;
+          say('2/3 · Validando o diff e rodando testes em worktree.');
+          await proposalEvent(make.id, 'checking');
+          const { result: tested, review } = await testMake(diff, make, {
+            cwd, cancelSignal: running.signal,
+            onCleanupError: (error) => say(chalk.yellow(`Falha ao limpar a worktree de validação: ${terminalText(error.message)}`)),
+          });
+          const details = terminalText([tested.stdout, tested.stderr].filter(Boolean).join('\n')).trim();
+          if (details) say(details.length > 4500 ? details.slice(0, 2250) + '\n… saída omitida …\n' + details.slice(-2250) : details);
+          const status = tested.success ? 'Testes passaram na worktree.' : tested.isCanceled
+            ? 'Testes cancelados. A proposta não foi aplicada ao checkout.'
+            : `Testes falharam (${tested.code === 'COMMAND_FAILED' ? tested.exitCode : tested.code ?? tested.exitCode}). ` +
+              'A proposta não foi aplicada ao checkout.';
+          await proposalEvent(make.id, tested.success ? 'passed' : tested.isCanceled ? 'canceled' : 'failed', {
+            stage: 'checks', exitCode: tested.exitCode, durationMs: tested.duration, patchHash: review?.patchHash,
+          });
           previousTurn.answer = `${status}\n${previousTurn.answer}`;
           say(tested.success ? chalk.green(status) : chalk.yellow(status));
+          if (tested.success) {
+            pendingPatch = { id: make.id, diff, tested: { base: make.base, branch: make.branch, timeout: make.timeout, review } };
+            say('3/3 · Proposta testada. Digite /aplicar para revisar antes de confirmar.');
+          }
         }
         if (interactive) {
           await usage.refresh(result.engine, { cancelSignal: running.signal });
@@ -829,6 +859,7 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         }
       } catch (error) {
         spinner?.stop();
+        if (make) await proposalEvent(make.id, running.signal.aborted ? 'canceled' : 'failed');
         usage.rememberLimits(engine, error.quotas);
         if (running.signal.aborted) say(chalk.yellow('Turno cancelado.'));
         else say(chalk.red(`Erro${error.code ? ` (${error.code})` : ''}: ${error.message}`));

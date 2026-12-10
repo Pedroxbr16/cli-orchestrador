@@ -167,7 +167,7 @@ export class ClaudeCodeAdapter {
 
     const prompt = buildClaudePrompt(context, task);
     const tag = `${String(context.agent).slice(0, 52)}-ask-${randomBytes(3).toString('hex')}`;
-    const created = await createWorktree(tag, { cwd });
+    const created = await createWorktree(tag, { cwd, base: context.gitBase });
     const worktree = resolve(cwd, created.path);
     const base = {
       agent: context.agent, engine: 'claude', model: context.model ?? null,

@@ -30,11 +30,11 @@ export function gitEnvironment() {
 export async function runGit(operation, options) {
   const env = gitEnvironment();
   const { input, ...processOptions } = options;
-  const invoke = (args, stdin) => runProcess('git', [...prefix, ...args], {
-    ...processOptions, env, input: stdin,
+  const invoke = (args, stdin, directory = options.cwd) => runProcess('git', [...prefix, ...args], {
+    ...processOptions, cwd: directory, env, input: stdin,
   });
-  const requireResult = async (args) => {
-    const result = await invoke(args);
+  const requireResult = async (args, directory) => {
+    const result = await invoke(args, undefined, directory);
     if (!result.success) {
       const error = new Error('Não foi possível validar o repositório Git (' + (result.code ?? result.exitCode) + ').');
       error.code = result.code ?? 'GIT_VALIDATION_FAILED';
@@ -57,8 +57,20 @@ export async function runGit(operation, options) {
     throw policyError('diretório Git compartilhado fora da raiz não é suportado.');
   }
 
+  let directory = cwd;
+  if (operation.applyWorktree) {
+    if (operation.args[0] !== 'apply' || operation.remote) throw policyError('operação não suportada na worktree.');
+    directory = await realpath(operation.applyWorktree);
+    const location = relative(resolve(root, 'worktrees'), directory);
+    if (!/^make-[a-f0-9]{32}$/.test(location) ||
+        await realpath(await requireResult(['rev-parse', '--show-toplevel'], directory)) !== directory ||
+        await realpath(resolve(directory, await requireResult(['rev-parse', '--git-common-dir'], directory))) !== common) {
+      throw policyError('worktree de validação inválida.');
+    }
+  }
+
   // Git can spawn programs without shell arguments, e.g. clean/smudge filters.
-  const keys = (await requireResult(['config', '--null', '--list', '--name-only'])).split('\0');
+  const keys = (await requireResult(['config', '--null', '--list', '--name-only'], directory)).split('\0');
   if (keys.some((key) => /^(filter\.|url\.|core\.gitproxy$|remote\..*\.vcs$|extensions\.partialclone$|remote\..*\.promisor$)/i.test(key))) {
     throw policyError('filtros, reescrita de URLs, proxies Git, helpers externos ou partial clones exigem integração específica.');
   }
@@ -93,5 +105,5 @@ export async function runGit(operation, options) {
   } else if (args[0] === 'add') {
     if (args[1] !== '--') args.splice(1, 0, '--');
   }
-  return invoke(args, input);
+  return invoke(args, input, directory);
 }
