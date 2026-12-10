@@ -77,6 +77,8 @@ export async function runAgent(options) {
   const previous = options.previousTurn;
   const { context } = prepared;
   if (options.gitBase) context.gitBase = options.gitBase;
+  if (options.previous) context.previous = options.previous;
+  if (options.knowledgeWrite === false) context.knowledgeWrite = 'disabled';
   if (options.terminalMarkdown) context.terminalMarkdown = true;
   if (previous && previous.agent === context.agent && previous.engine === context.engine &&
       previous.model === context.model) {

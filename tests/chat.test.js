@@ -84,21 +84,28 @@ test('chat responde turnos e encerra com /sair', async (t) => {
   assert.match(text(), /Sessão encerrada \(1 turno\(s\)\)/);
 });
 
-async function proposeFileChange(before, after) {
-  const diff = [
+async function proposeFileChange(before, after, corrected) {
+  const diff = (value) => [
     '```diff',
     'diff --git a/sample.txt b/sample.txt',
     '--- a/sample.txt',
     '+++ b/sample.txt',
     '@@ -1 +1 @@',
     `-${before}`,
-    `+${after}`,
+    `+${value}`,
     '```',
   ];
+  const reply = (value) => `cat > "$out" <<'PROPOSAL'\n${diff(value).join('\n')}\nPROPOSAL`;
+  const script = corrected ? `case "$prev" in
+  *"SAÍDA DA ETAPA ANTERIOR"*"workflow.test"*"expected fixed"*"previousDiff"*) ${reply(corrected)}
+    ;;
+  *) ${reply(after)}
+    ;;
+esac` : reply(after);
   const codex = join(process.env.PATH.split(':')[0], 'codex');
   await writeFile(codex, FAKE.replace(
     /^printf 'resposta simulada.*$/m,
-    () => `cat > "$out" <<'PROPOSAL'\n${diff.join('\n')}\nPROPOSAL`,
+    () => script,
   ));
 }
 
@@ -158,6 +165,35 @@ test('/fazer com teste falho não aplica a proposta nem deixa worktree temporár
   assert.match(make.text(), /Revise o diff com \/aplicar antes de confirmar/);
   assert.equal(await readFile(join(cwd, 'sample.txt'), 'utf8'), 'hello\n');
   assert.doesNotMatch((await exec('git', ['worktree', 'list'], { cwd })).stdout, /make-/);
+});
+
+test('/fazer passa a falha para uma única correção e só oferece o diff que passou', async (t) => {
+  const cwd = await repository(t);
+  await proposeFileChange('hello', 'wrong', 'fixed');
+  await writeFile(join(cwd, 'oraculo.config.json'), JSON.stringify({
+    workflow: { retryOnce: true, test: ['node', '-e',
+      'if (require("node:fs").readFileSync("sample.txt","utf8")!=="fixed\\n") {' +
+      'console.error("expected fixed"); process.exit(7); }'] },
+  }));
+  const make = session(['/fazer altere sample.txt', '/aplicar', '/aplicar confirmar', '/sair']);
+  await chatCommand({ agent: 'revisor', cwd, ...make });
+  assert.match(make.text(), /Testes falharam \(7\)/);
+  assert.match(make.text(), /Pedindo uma única correção/);
+  assert.match(make.text(), /Testes passaram na worktree/);
+  assert.equal(await readFile(join(cwd, 'sample.txt'), 'utf8'), 'fixed\n');
+});
+
+test('/fazer não testa de novo quando o agente devolve o mesmo diff', async (t) => {
+  const cwd = await repository(t);
+  await proposeFileChange('hello', 'wrong');
+  await writeFile(join(cwd, 'oraculo.config.json'), JSON.stringify({
+    workflow: { retryOnce: true, test: ['node', '-e', 'process.exit(7)'] },
+  }));
+  const make = session(['/fazer altere sample.txt', '/aplicar confirmar', '/sair']);
+  await chatCommand({ agent: 'revisor', cwd, ...make });
+  assert.match(make.text(), /A correção não trouxe um diff novo/);
+  assert.equal(make.text().match(/Testes falharam/g)?.length, 1);
+  assert.equal(await readFile(join(cwd, 'sample.txt'), 'utf8'), 'hello\n');
 });
 
 async function confirmAfterReview(cwd, task, changeCheckout) {

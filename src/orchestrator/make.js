@@ -2,10 +2,12 @@ import { access, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { delimiter, resolve } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { loadConfig } from '../config/loader.js';
 import { applyProposal, proposalSnapshot } from '../git/apply-proposal.js';
 import { runGit } from '../git/git-manager.js';
 import { createWorktree, removeWorktree, removeWorktreeBranch } from '../git/worktree.js';
+import { redact } from '../memory/memory-manager.js';
 import { assertPermissions } from '../permissions/permission-manager.js';
 import { runProcess } from '../shell/process.js';
 
@@ -48,7 +50,7 @@ export async function prepareMake({ cwd }) {
       continue;
     }
     const base = await checkMakeBase({ cwd, timeout: config.runtime.timeout });
-    return { command: path, args, argv, ...base, id: randomUUID() };
+    return { command: path, args, argv, ...base, id: randomUUID(), retryOnce: config.workflow.retryOnce };
   }
   throw new Error(`O executável de teste "${command}" não foi encontrado no PATH.`);
 }
@@ -67,7 +69,7 @@ export async function testMake(patch, make, { cwd, cancelSignal, onCleanupError 
       cwd: worktree, timeout, cancelSignal, cleanupGroup: true,
       env: { ...process.env, PAGER: 'cat', GIT_EDITOR: 'false', GIT_TERMINAL_PROMPT: '0' },
     });
-    if (!result.success) return { result };
+    if (!result.success) return { result, review };
     if (candidate !== await proposalSnapshot(worktree, review.paths, cancelSignal)) {
       throw new Error('O comando de teste modificou arquivos da proposta. Rode um check que não os altere.');
     }
@@ -84,4 +86,12 @@ export async function testMake(patch, make, { cwd, cancelSignal, onCleanupError 
       onCleanupError(error);
     }
   }
+}
+
+export function checkFeedback({ exitCode, code, stdout, stderr }) {
+  const text = redact(stripVTControlCharacters([stdout, stderr].filter(Boolean).join('\n'))).trim();
+  return {
+    exitCode, code,
+    output: text.length > 4500 ? `${text.slice(0, 2250)}\n… saída omitida …\n${text.slice(-2250)}` : text,
+  };
 }

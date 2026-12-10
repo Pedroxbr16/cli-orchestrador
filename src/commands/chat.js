@@ -19,7 +19,7 @@ import { createChatUsage } from '../terminal/chat-usage.js';
 import { createChatView } from '../terminal/chat-view.js';
 import { createComposer } from '../terminal/composer.js';
 import { terminalText } from '../terminal/markdown.js';
-import { checkMakeBase, prepareMake, testMake } from '../orchestrator/make.js';
+import { checkFeedback, checkMakeBase, prepareMake, testMake } from '../orchestrator/make.js';
 import { consumeProposal, listProposals, readProposal, saveProposal } from '../orchestrator/proposal-store.js';
 import { appendAudit } from '../logger/audit.js';
 import { codexModels } from '../agents/adapters/codex-quotas.js';
@@ -866,11 +866,12 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
             'Confira o estado atual dos arquivos, entregue um único bloco ```diff``` aplicável e não alegue que houve escrita. ' +
             'Se o contexto anterior não identificar a mudança, diga exatamente o que está faltando.'
           : text;
-        const result = await runAgent({
-          agent: target, prompt, cwd, cancelSignal: running.signal, previousTurn,
+        const agentOptions = {
+          agent: target, cwd, cancelSignal: running.signal,
           knowledgeQuery: make?.task ?? (generatingPatch ? previousTurn?.task : text),
-          terminalMarkdown: pretty || generatingPatch || Boolean(make), onProgress, gitBase: make?.base,
-        });
+          terminalMarkdown: pretty || generatingPatch || Boolean(make), gitBase: make?.base,
+        };
+        const result = await runAgent({ ...agentOptions, prompt, previousTurn, onProgress });
         spinner?.stop();
         const diff = extractProposal(result.output);
         if (result?.output) {
@@ -898,30 +899,59 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
           say('A proposta não contém um diff Git aplicável. Testes não executados.');
         }
         if (make && diff) {
-          say('2/3 · Validando o diff e rodando testes em worktree.');
-          await proposalEvent(make.id, 'checking');
-          const { result: tested, review } = await testMake(diff, make, {
-            cwd, cancelSignal: running.signal,
-            onCleanupError: (error) => say(chalk.yellow(`Falha ao limpar a worktree de validação: ${terminalText(error.message)}`)),
-          });
-          const details = terminalText([tested.stdout, tested.stderr].filter(Boolean).join('\n')).trim();
-          if (details) say(details.length > 4500 ? details.slice(0, 2250) + '\n… saída omitida …\n' + details.slice(-2250) : details);
-          const status = tested.success ? 'Testes passaram na worktree.' : tested.isCanceled
-            ? 'Testes cancelados. A proposta não foi aplicada ao checkout.'
-            : `Testes falharam (${tested.code === 'COMMAND_FAILED' ? tested.exitCode : tested.code ?? tested.exitCode}). ` +
-              'A proposta não foi aplicada ao checkout.';
-          await proposalEvent(make.id, tested.success ? 'passed' : tested.isCanceled ? 'canceled' : 'failed', {
-            stage: 'checks', exitCode: tested.exitCode, durationMs: tested.duration, patchHash: review?.patchHash,
-          });
-          previousTurn.answer = `${status}\n${previousTurn.answer}`;
-          say(tested.success ? chalk.green(status) : chalk.yellow(status));
-          if (tested.success) {
-            pendingPatch = {
-              id: make.id, diff, baseline: review,
-              tested: { base: make.base, branch: make.branch, timeout: make.timeout },
-            };
-            await persistProposal(pendingPatch);
-            say('3/3 · Proposta testada. Digite /aplicar para revisar antes de confirmar.');
+          const maxAttempts = make.retryOnce ? 2 : 1;
+          let candidate = diff;
+          for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            say('2/3 · Validando o diff e rodando testes em worktree.');
+            await proposalEvent(make.id, 'checking', { attempt });
+            const { result: tested, review } = await testMake(candidate, make, {
+              cwd, cancelSignal: running.signal,
+              onCleanupError: (error) => say(chalk.yellow(`Falha ao limpar a worktree de validação: ${terminalText(error.message)}`)),
+            });
+            const feedback = checkFeedback(tested);
+            if (feedback.output) say(terminalText(feedback.output));
+            const status = tested.success ? 'Testes passaram na worktree.' : tested.isCanceled
+              ? 'Testes cancelados. A proposta não foi aplicada ao checkout.'
+              : `Testes falharam (${tested.code === 'COMMAND_FAILED' ? tested.exitCode : tested.code ?? tested.exitCode}). ` +
+                'A proposta não foi aplicada ao checkout.';
+            await proposalEvent(make.id, tested.success ? 'passed' : tested.isCanceled ? 'canceled' : 'failed', {
+              stage: 'checks', attempt, exitCode: tested.exitCode, durationMs: tested.duration, patchHash: review.patchHash,
+            });
+            previousTurn.answer = `${status}\n${previousTurn.answer}`;
+            say(tested.success ? chalk.green(status) : chalk.yellow(status));
+            if (tested.success) {
+              pendingPatch = {
+                id: make.id, diff: candidate, baseline: review,
+                tested: { base: make.base, branch: make.branch, timeout: make.timeout },
+              };
+              await persistProposal(pendingPatch);
+              say('3/3 · Proposta testada. Digite /aplicar para revisar antes de confirmar.');
+              break;
+            }
+            if (attempt === maxAttempts || tested.code !== 'COMMAND_FAILED' || running.signal.aborted) break;
+
+            say('Pedindo uma única correção com o resultado do teste.');
+            await proposalEvent(make.id, 'retrying', { patchHash: review.patchHash });
+            const revised = await runAgent({
+              ...agentOptions,
+              knowledgeWrite: false,
+              prompt: `${prompt}\nUse a falha como evidência para corrigir a proposta. Entregue um diff completo contra a base original.`,
+              previous: {
+                source: 'workflow.test',
+                data: { ...feedback, previousDiff: candidate },
+                trust: 'reference-data',
+              },
+            });
+            usage.record(revised);
+            const nextDiff = extractProposal(revised.output);
+            if (!nextDiff || nextDiff === candidate) {
+              await proposalEvent(make.id, 'retry-rejected', { reason: nextDiff ? 'unchanged' : 'missing-diff' });
+              say('A correção não trouxe um diff novo. Nenhuma proposta foi aplicada.');
+              break;
+            }
+            view.answer(revised.output, target);
+            previousTurn = { ...previousTurn, answer: revised.output };
+            candidate = nextDiff;
           }
         }
         if (interactive) {

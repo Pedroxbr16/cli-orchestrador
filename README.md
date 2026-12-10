@@ -91,6 +91,11 @@ mais de uma. Revise de novo com `/aplicar` antes de confirmar. O registro salvo 
 removido no descarte ou imediatamente antes da tentativa de aplicação, para que
 uma segunda sessão não possa aplicar a mesma proposta.
 
+Com `"retryOnce": true` dentro de `workflow`, uma falha de teste pode gerar
+uma única tentativa de correção. O agente recebe o diff, o código de saída e
+um recorte do log com redação de credenciais reconhecidas. O Oraculo testa
+um diff revisado em worktree e segue exigindo confirmação para aplicá-lo.
+
 `ask` e `route` permanecem disponíveis para scripts. No chat, apenas digite
 a tarefa; `/rota <tarefa>` é opcional e explica a seleção sem usar um modelo.
 Para trocar o provedor de um perfil no chat, use, por exemplo,

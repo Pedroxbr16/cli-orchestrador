@@ -35,6 +35,7 @@ export const configSchema = z.object({
     }).strict().optional(),
   }).strict().optional(),
   workflow: z.object({
+    retryOnce: z.boolean().optional(),
     test: z.tuple([
       z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$/),
     ]).rest(z.string().max(500).refine((arg) => !/[\u0000-\u001f\u007f]/.test(arg)))
