@@ -18,6 +18,7 @@ const DIRS = [
   '.oraculo/tasks',
 ];
 const SPECIALISTS = ['frontend', 'backend', 'infra'];
+export const BUNDLED_PROFILES = [...SPECIALISTS, 'developer'];
 
 async function ensureDir(cwd, rel, report, dryRun) {
   const root = resolve(cwd);
@@ -46,14 +47,20 @@ async function ensureDir(cwd, rel, report, dryRun) {
 
 async function ensureFile(cwd, rel, contents, report, dryRun) {
   const path = resolve(cwd, rel);
-  let stat;
-  try {
-    stat = await lstat(path);
-  } catch (error) {
+  let stat = await lstat(path).catch((error) => {
     if (error.code !== 'ENOENT') throw error;
-    if (!dryRun) await writeFile(path, await contents(), { flag: 'wx', mode: 0o600 });
-    report.created.push(rel);
-    return;
+    return undefined;
+  });
+  if (!stat) {
+    try {
+      if (!dryRun) await writeFile(path, await contents(), { flag: 'wx', mode: 0o600 });
+      report.created.push(rel);
+      return;
+    } catch (error) {
+      // Outro chat pode estar inicializando o mesmo projeto.
+      if (error.code !== 'EEXIST') throw error;
+      stat = await lstat(path);
+    }
   }
   if (stat.isSymbolicLink()) throw policyError(`symlink não esperado em init: ${rel}`);
   if (!stat.isFile()) throw policyError(`init não sobrescreve caminho existente: ${rel}`);
@@ -69,7 +76,7 @@ export async function initCommand({ cwd = process.cwd(), dryRun = false, special
   if (specialists) {
     const knowledge = 'knowledge/global/especialidades';
     await ensureDir(cwd, knowledge, report, dryRun);
-    for (const name of [...SPECIALISTS, 'developer']) {
+    for (const name of BUNDLED_PROFILES) {
       const profile = `agents/${name}`;
       await ensureDir(cwd, profile, report, dryRun);
       const files = [`${profile}/agent.yaml`, `${profile}/prompt.md`];

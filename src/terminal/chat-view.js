@@ -112,7 +112,7 @@ export function createChatView({ output, chalk, theme, pretty, interactive, say 
       ]) row(chalk.dim('│'), `${accent(key)}  ${description}`);
       say();
     },
-    welcome(project, selected, needsSetup, richTerminal) {
+    welcome(project, selected, richTerminal) {
       say();
       row(activity('◈'), chalk.bold('Oraculo') + chalk.dim('  /  Chat de desenvolvimento'));
       statusGroup(chalk.dim('─'), [
@@ -121,7 +121,7 @@ export function createChatView({ output, chalk, theme, pretty, interactive, say 
         accent('Só leitura'),
       ]);
       say();
-      row(accent('›'), needsSetup ? 'Use /iniciar para instalar os perfis.' : 'O que você quer fazer neste projeto?');
+      row(accent('›'), 'O que você quer fazer neste projeto?');
       statusGroup(chalk.dim('╎'), richTerminal
         ? [accent('/connect') + ' provedores', accent('/retomar') + ' propostas']
         : [accent('/menu') + ' comandos', accent('/connect') + ' provedores']);

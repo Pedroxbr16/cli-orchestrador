@@ -100,7 +100,7 @@ export async function routeTask(task, { cwd = process.cwd(), skills = [], execut
   const fallback = configured ?? general ?? first;
   if (!fallback) {
     if (manager && entries.some(({ agent }) => agent)) {
-      throw new Error('Nenhum perfil pode executar com a política atual. Confira /agents ou instale os perfis de leitura com /iniciar.');
+      throw new Error('Nenhum perfil pode executar com a política atual. Confira os perfis e permissões em /agents.');
     }
     throw new Error('Nenhum agent personalizado válido está disponível. Defina um perfil em agents/.');
   }

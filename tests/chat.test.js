@@ -84,6 +84,29 @@ test('chat responde turnos e encerra com /sair', async (t) => {
   assert.match(text(), /Sessão encerrada \(1 turno\(s\)\)/);
 });
 
+test('chat prepara perfis em um projeto novo e responde à primeira tarefa sem /iniciar', async (t) => {
+  const cwd = await repository(t);
+  await rm(join(cwd, 'agents'), { recursive: true });
+  const fresh = session(['explique este projeto', '/sair']);
+  const result = await chatCommand({ cwd, ...fresh });
+  assert.equal(result.turns, 1);
+  assert.match(fresh.text(), /→ developer/);
+  assert.match(fresh.text(), /resposta simulada/);
+  assert.doesNotMatch(fresh.text(), /\/iniciar/);
+  await access(join(cwd, 'agents/infra/agent.yaml'));
+  await access(join(cwd, 'knowledge/global/especialidades/backend.md'));
+});
+
+test('chat não instala perfis automaticamente se o projeto não permite escrita', async (t) => {
+  const cwd = await repository(t);
+  await rm(join(cwd, 'agents'), { recursive: true });
+  await writeFile(join(cwd, 'oraculo.config.json'), '{"permissions":{"filesystem":"read-only"}}');
+  const fresh = session(['/agents', '/sair']);
+  await chatCommand({ cwd, ...fresh });
+  assert.match(fresh.text(), /Nenhum perfil definido/);
+  await assert.rejects(access(join(cwd, 'agents')), { code: 'ENOENT' });
+});
+
 async function proposeFileChange(before, after, corrected) {
   const diff = (value) => [
     '```diff',

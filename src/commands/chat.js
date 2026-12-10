@@ -14,7 +14,7 @@ import { listAgents } from '../agents/agent-loader.js';
 import { agentOptionsCommand, agentPermissionsCommand, updateAgentCommand } from './agent.js';
 import { listWorktrees, createWorktree, removeWorktree } from '../git/worktree.js';
 import { applyProposal, extractProposal } from '../git/apply-proposal.js';
-import { initCommand } from './init.js';
+import { BUNDLED_PROFILES, initCommand } from './init.js';
 import { createChatUsage } from '../terminal/chat-usage.js';
 import { createChatView } from '../terminal/chat-view.js';
 import { createComposer } from '../terminal/composer.js';
@@ -47,7 +47,7 @@ const COMMANDS = [
   ['/aplicar [confirmar|cancelar]', 'revisa ou aplica a última proposta de código'],
   ['/retomar [id]', 'lista ou carrega uma proposta salva para revisão'],
   ['/fazer <tarefa>', 'planeja e testa em worktree; só aplica após confirmação'],
-  ['/iniciar', 'instala os perfis de leitura e suas referências neste projeto'],
+  ['/iniciar', 'instala manualmente os perfis que estiverem faltando'],
   ['/rota [--semantica] <tarefa>', 'explica o perfil escolhido e, se solicitado, consulta o classificador'],
   ['/agents', 'lista perfis, engines, modelos e permissões'],
   ['/agent [nome]', 'mostra o agente atual ou troca de agente'],
@@ -65,7 +65,7 @@ const SHORTCUTS = [
   ['/worktrees', 'Ver worktrees'],
   ['/help', 'Abrir a ajuda'],
   ['/uso', 'Ver tokens e cota'],
-  ['/iniciar', 'Instalar perfis neste projeto'],
+  ['/iniciar', 'Instalar perfis faltantes'],
   ['/connect', 'Conectar provedores'],
   ['/models', 'Escolher modelo'],
   ['/new', 'Nova conversa'],
@@ -214,7 +214,6 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
   let turns = 0;
   let config = null;
   let welcomeVisible = true;
-  let needsSetup = false;
   let previousTurn;
   let pendingPatch;
   let lastApplied;
@@ -270,17 +269,21 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
   const hist = [];
   try {
     config = await loadConfig({ cwd });
+    if (config.permissions.filesystem === 'read-write' && (!agent || BUNDLED_PROFILES.includes(agent))) {
+      try {
+        if (!(await listAgents({ cwd })).length) await initCommand({ cwd, specialists: true, print: false });
+      } catch (error) {
+        say(chalk.yellow(`Não foi possível preparar os perfis padrão: ${terminalText(error.message)}`));
+      }
+    }
     current = agent ?? null;
     if (current) await describe(current);
 
     if (!pretty) {
       say(chalk.bold('Oraculo chat') + ' — comandos: /help, /agents, /agent [nome], /permissions, /worktrees, /sair.');
-      say(current ? `Agente: ${chalk.cyan(await describe(current))}` : 'Agente: auto (roteado por mensagem).');
+      say(current ? `Agente: ${chalk.cyan(current)}` : 'Agente: auto (roteado por mensagem).');
     } else {
-      if (interactive && !current && config.permissions.filesystem !== 'disabled') {
-        needsSetup = await listAgents({ cwd }).then((entries) => entries.length === 0, () => false);
-      }
-      view.welcome(basename(cwd) || 'projeto', current, needsSetup, richTerminal);
+      view.welcome(basename(cwd) || 'projeto', current, richTerminal);
     }
 
     // Histórico da sessão anterior; ausência de arquivo é normal na 1ª sessão.
@@ -488,7 +491,7 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
             const agents = (await listAgents({ cwd })).filter(({ agent }) => agent);
             if (agents.length) showMenu('Modelos · escolha o perfil', agents.map(({ name, agent }) =>
               [`/models ${name}`, `${name} · ${agent.engine} · ${agent.model ?? 'padrão'}`]));
-            else say('Instale os perfis com /iniciar.');
+            else say('Nenhum perfil disponível para escolher um modelo.');
           } else {
             const { definition } = await manager.resolveAgent(profile, { cwd });
             if (!definition) throw new Error('Escolha um perfil definido em agents/.');
@@ -582,7 +585,6 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
       if (text === '/iniciar') {
         try {
           const { created } = await initCommand({ cwd, specialists: true, print: false });
-          needsSetup = false;
           say(created.length
             ? 'Perfis instalados. Digite sua tarefa ou abra /escolher.'
             : 'Os perfis já estão instalados. Digite sua tarefa ou abra /escolher.');
@@ -859,10 +861,6 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
       }
       if (!make && composer && /^\/[a-z][a-z-]*(?:\s|$)/i.test(text) && !text.includes('\n')) {
         say(chalk.yellow('Comando desconhecido. Use Ctrl+P para abrir a paleta.'));
-        continue;
-      }
-      if (needsSetup && auto) {
-        say('O projeto ainda não tem perfis. Digite /iniciar e depois envie a tarefa.');
         continue;
       }
       view.beginTurn(text, welcomeVisible);

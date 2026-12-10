@@ -26,9 +26,10 @@ com pelo menos um commit e autentique o CLI do provedor.
 
 ## Primeiro uso no chat
 
-1. Abra `oraculo`. Se o projeto ainda não tiver perfis, digite `/iniciar` para
-   instalar `frontend`, `backend`, `infra` e suas referências. Os três usam
-   Codex por padrão. A instalação preserva arquivos existentes.
+1. Abra `oraculo` e envie sua tarefa. Em um projeto sem perfis que permita
+   escrita, o chat instala automaticamente `frontend`, `backend`, `infra`,
+   `developer` e suas referências. Eles usam Codex por padrão. A instalação
+   preserva arquivos existentes.
 2. Digite algo como `Compare duas formas de organizar o layout do dashboard`
    e pressione Enter. O banner some ao enviar a primeira tarefa, e o
    chat mostra o perfil que respondeu.
