@@ -1,10 +1,12 @@
 import { formatTokens, quotaPercent } from './chat-usage.js';
-import { markdownLines, tableLines, terminalLines, terminalText } from './markdown.js';
+import stringWidth from 'string-width';
+import { clipLine, markdownLines, tableLines, terminalLines, terminalText } from './markdown.js';
 import { PROVIDERS } from '../commands/connect.js';
 
 const dateFormat = new Intl.DateTimeFormat('pt-BR', {
   day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
 });
+const timeFormat = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' });
 
 function quotaTime(seconds) {
   if (!Number.isFinite(seconds) || seconds <= 0 || seconds >= 8.64e12) return '—';
@@ -19,11 +21,25 @@ function contextSummary(context) {
   return `${meter} ${formatTokens(left)} livres de ${formatTokens(context.limit)}`;
 }
 
-export function createChatView({ output, chalk, pretty, interactive, say }) {
-  const accent = chalk.cyan;
-  const width = () => Math.max(10, (output.columns || 80) - 5);
+export function createChatView({ output, chalk, theme, pretty, interactive, say }) {
+  const { accent, activity } = theme;
+  const width = () => Math.max(1, Math.min(108, (output.columns || 80) - 5));
   const row = (symbol, text) => {
     for (const line of terminalLines(text, width())) say(`  ${symbol} ${line}`);
+  };
+  const statusGroup = (symbol, fields) => {
+    const separator = chalk.dim('  ·  ');
+    let line = '';
+    for (const value of fields) {
+      const next = line ? line + separator + value : value;
+      if (line && stringWidth(next) > width()) {
+        say(`  ${symbol} ${line}`);
+        line = clipLine(value, width());
+      } else {
+        line = clipLine(next, width());
+      }
+    }
+    if (line) say(`  ${symbol} ${line}`);
   };
   const clearScreen = () => {
     if (!interactive || process.env.TERM === 'dumb' || typeof output.cursorTo !== 'function' ||
@@ -35,54 +51,80 @@ export function createChatView({ output, chalk, pretty, interactive, say }) {
 
   return {
     clearScreen,
-    composerStatus(profile, { automatic }) {
-      if (!profile) {
-        row(accent('╭'), chalk.dim(automatic
-          ? 'Auto · modelo, provedor e esforço definidos ao enviar'
-          : 'Perfil indisponível · /escolher para trocar'));
-        return;
-      }
-      const { engine, model, reasoningEffort } = profile;
+    composerStatus(profile, { automatic, proposal, rich }) {
+      const { engine, model, reasoningEffort } = profile ?? {};
       const modelId = terminalText(model).replaceAll('\n', ' ');
-      const displayModel = terminalText(profile.actualModel ?? model).replaceAll('\n', ' ');
+      const displayModel = terminalText(profile?.actualModel ?? model).replaceAll('\n', ' ');
       const modelProvider = engine === 'opencode' && modelId.includes('/') ? modelId.split('/', 1)[0] : '';
       const provider = [PROVIDERS[engine]?.label ?? engine, modelProvider].filter(Boolean).join(' / ');
       const effort = engine === 'codex' ? reasoningEffort ?? 'padrão' : 'não configurável';
       const field = (label, value) => `${chalk.dim(label)} ${chalk.bold(value)}`;
-      const fields = [
+      const fields = profile ? [
         field('Modelo', displayModel || 'padrão do provedor'),
         field('Provedor', provider),
         field('Esforço', effort),
-      ];
-      if (automatic) fields.unshift(chalk.dim(`Último turno: ${profile.agent}`));
-      row(accent('╭'), fields.join(chalk.dim('  ·  ')));
+      ] : [chalk.dim(automatic ? 'Auto · perfil escolhido ao enviar' : 'Perfil indisponível · /escolher')];
+      if (profile && automatic) fields.unshift(chalk.dim(`Último turno: ${profile.agent}`));
+      fields.push(accent('Só leitura'));
+      statusGroup(accent('╭'), fields);
+      if (proposal) {
+        const hint = proposal.approval ? 'Aguardando confirmação · /aplicar confirmar'
+          : proposal.tested ? 'Diff testado · /aplicar para revisar' : 'Diff pendente · /aplicar para revisar';
+        row(activity('◇'), activity(hint));
+      }
+      if (rich && width() >= 44) {
+        statusGroup(chalk.dim('╎'), [chalk.dim('Ctrl+P comandos'), chalk.dim('Alt+P modelos'), chalk.dim('? atalhos')]);
+      }
     },
     thinking(summary) {
       const text = terminalText(summary).trim();
       if (!text) return;
-      row(chalk.dim('╭'), chalk.bold('Thinking · resumo do provedor'));
-      for (const line of markdownLines(text, width(), chalk)) say(`  ${chalk.dim('│')} ${line}`);
+      row(activity('◈'), activity.bold('Thinking · resumo do provedor'));
+      for (const line of markdownLines(text, width(), chalk)) say(`  ${chalk.dim('┊')} ${line}`);
+      say();
+    },
+    activityLog(entries) {
+      say();
+      row(activity('◈'), activity.bold('Atividade recente'));
+      if (!entries.length) row(chalk.dim('┊'), 'Nenhuma atividade nesta conversa.');
+      for (const { time, text } of entries) {
+        row(chalk.dim('┊'), `${chalk.dim(timeFormat.format(time))}  ${terminalText(text)}`);
+      }
+      say();
+    },
+    shortcuts(rich) {
+      say();
+      row(accent('⌘'), chalk.bold('Atalhos do chat'));
+      for (const [key, description] of rich ? [
+        ['Ctrl+P ou /', 'Abrir a paleta de comandos'],
+        ['Alt+P', 'Trocar de modelo'],
+        ['Ctrl+X, A / M / N', 'Perfis / modelos / nova conversa'],
+        ['Ctrl+O', 'Ver atividade recente'],
+        ['Alt+T', 'Mostrar ou ocultar Thinking'],
+        ['Ctrl+J', 'Adicionar linha ao rascunho'],
+        ['Esc', 'Fechar a paleta ou interromper o turno'],
+      ] : [
+        ['/menu', 'Abrir o menu de atalhos'],
+        ['/atividade', 'Ver atividade recente'],
+        ['/models', 'Trocar de modelo'],
+        ['/thinking', 'Mostrar ou ocultar Thinking'],
+        ['Tab / ↑', 'Completar comandos / recuperar mensagens'],
+      ]) row(chalk.dim('│'), `${accent(key)}  ${description}`);
       say();
     },
     welcome(project, selected, needsSetup, richTerminal) {
-      const wide = width() >= 39;
       say();
-      if (wide) {
-        say(accent('  █▀█ █▀▄ ▄▀█ █▀▀ █ █ █   █▀█'));
-        say(accent('  █▄█ █▀▄ █▀█ █▄▄ █▄█ █▄▄ █▄█'));
-      } else {
-        say(accent.bold('  ORACULO'));
-      }
+      row(activity('◈'), chalk.bold('Oraculo') + chalk.dim('  /  Chat de desenvolvimento'));
+      statusGroup(chalk.dim('─'), [
+        chalk.dim('Projeto ') + terminalText(project).replaceAll('\n', ' '),
+        chalk.dim('Perfil ') + chalk.bold(selected ?? 'auto'),
+        accent('Só leitura'),
+      ]);
       say();
-      row(accent('◆'), `${chalk.bold('Agentes para o seu projeto')}  ${chalk.dim(terminalText(project).slice(0, 64))}`);
-      row(accent('◆'), `${chalk.bold(selected ?? 'auto')}  ${chalk.dim(selected ? 'agente ativo' : 'escolhe o agente para cada tarefa')}`);
-      say();
-      row(accent('›'), needsSetup ? 'Digite /iniciar para instalar os perfis.' : 'Digite sua tarefa e pressione Enter.');
-      row(chalk.dim('/'), `${accent('/connect')} provedores  ${accent('/escolher')} perfis  ${accent('/uso')} tokens e cota`);
-      if (richTerminal) {
-        row(chalk.dim('⌨'), 'Ctrl+P comandos  ·  Ctrl+J nova linha  ·  Esc interrompe');
-        row(chalk.dim('⌨'), 'Ctrl+X, A perfis  ·  Ctrl+X, M modelos  ·  Ctrl+X, N nova conversa');
-      } else if (wide && interactive) row(chalk.dim('⌨'), 'Tab completa comandos  ·  ↑ recupera mensagens');
+      row(accent('›'), needsSetup ? 'Use /iniciar para instalar os perfis.' : 'O que você quer fazer neste projeto?');
+      statusGroup(chalk.dim('╎'), richTerminal
+        ? [accent('/connect') + ' provedores', accent('/retomar') + ' propostas']
+        : [accent('/menu') + ' comandos', accent('/connect') + ' provedores']);
       say();
     },
     beginTurn(text, clearWelcome) {
@@ -92,29 +134,29 @@ export function createChatView({ output, chalk, pretty, interactive, say }) {
         row(accent('›'), chalk.bold(`Você  ${terminalText(text)}`));
       }
     },
-    answer(text, label) {
+    answer(text, label, { review = false } = {}) {
       if (!pretty) return say(text);
       say();
-      row(accent('◆'), chalk.bold(label));
+      row(review ? activity('◇') : activity('●'), chalk.bold(label));
       for (const line of markdownLines(text, width(), chalk)) say(`  ${chalk.dim('│')} ${line}`);
       say();
     },
     footer(stats) {
       if (!interactive || !stats.last) return;
-      const { engine, model, usage } = stats.last;
+      const { engine, usage } = stats.last;
       const { input, output, measured, turns } = stats.session;
-      row(accent('─'), `${engine}${model ? ` · ${terminalText(model)}` : ''} · ${
-        usage ? `${formatTokens(usage.input + usage.output)} tokens no turno` : 'tokens não informados'}`);
-      if (measured) {
-        const partial = measured < turns ? ` (${measured}/${turns} turnos medidos)` : '';
-        row(chalk.dim('─'), `${formatTokens(input + output)} tokens na sessão${partial}`);
-      }
-      if (usage?.context) row(chalk.dim('─'), `Contexto: ${contextSummary(usage.context)}`);
+      const partial = measured < turns ? ` (${measured}/${turns} medidos)` : '';
       const quotas = stats.quotas(engine).filter(({ resetsAt }) => !Number.isFinite(resetsAt) || resetsAt * 1000 > Date.now());
       const quota = quotas.length
         ? `Cota: ${quotaPercent(Math.min(...quotas.map(({ remaining }) => remaining)))} livre no limite mais usado`
         : 'Cota não informada';
-      row(chalk.dim('─'), `${quota}  ·  ${accent('/uso')} detalhes`);
+      statusGroup(chalk.dim('─'), [
+        chalk.dim('Uso'), usage ? `${formatTokens(usage.input + usage.output)} tokens no turno` : 'tokens não informados',
+        ...(measured ? [`${formatTokens(input + output)} tokens na sessão${partial}`] : []),
+        ...(usage?.context ? [`Contexto: ${contextSummary(usage.context)}`] : []),
+        ...(quotas.length ? [quota] : []),
+        accent('/uso'),
+      ]);
       say();
     },
     usage(stats, engine = stats.last?.engine) {

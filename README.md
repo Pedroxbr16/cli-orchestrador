@@ -42,13 +42,15 @@ com pelo menos um commit e autentique o CLI do provedor.
 | No chat | O que faz |
 | --- | --- |
 | `Ctrl+P` ou `/` com o prompt vazio | Abre a paleta pesquisável; use `↑` / `↓`, Enter e Esc |
+| `?` com o prompt vazio ou `/atalhos` | Mostra os atalhos do chat |
+| `Ctrl+O` ou `/atividade` | Mostra etapas e resumos recentes da conversa |
 | `/connect` | Mostra o status e abre o login oficial dos provedores |
 | `Ctrl+X`, depois `A`, ou `/escolher` | Fixa um perfil ou volta ao modo automático |
-| `Ctrl+X`, depois `M`, ou `/models` | Escolhe o modelo; a seleção é salva no perfil |
+| `Alt+P`, `Ctrl+X` seguido de `M`, ou `/models` | Escolhe o modelo; a seleção é salva no perfil |
 | `Ctrl+X`, depois `N`, ou `/new` | Começa outra conversa com contexto e contadores vazios |
 | `Ctrl+J` | Adiciona uma linha ao rascunho; Enter envia a mensagem completa |
 | `/uso` | Mostra tokens, janela de contexto e cota, quando disponíveis |
-| `/thinking` | Mostra ou oculta o progresso e os resumos do provedor neste chat |
+| `Alt+T` ou `/thinking` | Mostra ou oculta o progresso e os resumos do provedor neste chat |
 | `/aplicar` | Revisa o diff proposto; use `/aplicar confirmar` para gravar ou `/aplicar cancelar` para descartar |
 | `/fazer <tarefa>` | Pede um plano e um diff, testa em worktree e deixa a proposta disponível para revisão |
 | `/retomar [id]` | Lista ou carrega uma proposta salva, sem restaurar a aprovação |
@@ -69,7 +71,8 @@ para escolher diretamente qual perfil será atualizado.
 Acima da área de digitação aparecem **modelo**, **provedor** e **esforço**
 do perfil fixo. No modo `auto`, a faixa mostra os dados do último turno;
 o próximo perfil é decidido quando você envia a mensagem. O esforço
-configurado é aplicado pelo Codex.
+configurado é aplicado pelo Codex. Quando há um diff pendente, a faixa
+indica se ele precisa de revisão ou de confirmação.
 
 Durante a execução, **Thinking** mostra a atividade do agente e os resumos
 oficiais que o Codex envia, quando disponíveis. O Claude Code informa

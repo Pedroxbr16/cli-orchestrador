@@ -473,11 +473,10 @@ test('com TTY o visual usa marca, prompt limpo e resposta identificada pelo agen
   output.moveCursor = () => true;
   const result = await chatCommand({ agent: 'revisor', cwd, input, output });
   assert.equal(result.turns, 1);
-  assert.match(text, /█▀█ █▀▄/);
-  assert.match(text, /Agentes para o seu projeto/);
-  assert.match(text, /◆ revisor\s+agente ativo/);
+  assert.match(text, /◈ Oraculo\s+\/\s+Chat de desenvolvimento/);
+  assert.match(text, /Projeto .*Perfil revisor\s+·\s+Só leitura/);
   assert.match(text, /┃ revisor ›/);
-  assert.match(text, /◆ revisor[\s\S]*│ resposta simulada/);
+  assert.match(text, /● revisor[\s\S]*│ resposta simulada/);
   assert.match(text, /┌─+┬─+┐/);
   assert.match(text, /│ Testes\s+│ OK\s+│/);
   assert.equal(text.includes('interactive chat'), false);
@@ -524,7 +523,7 @@ test('TTY troca o banner pela conversa e mostra tokens reais e cota no painel', 
   assert.equal(result.turns, 2);
   assert.equal(clears, 1);
   assert.match(transcript, /Você  revise sample\.txt/);
-  assert.match(transcript, /Auto · modelo, provedor e esforço definidos ao enviar/);
+  assert.match(transcript, /Auto · perfil escolhido ao enviar/);
   assert.match(transcript, /Último turno: revisor\s+·\s+Modelo modelo-teste/);
   assert.match(transcript, /╭ Modelo modelo-teste\s+·\s+Provedor OpenAI · Codex\s+·\s+Esforço high/);
   assert.match(transcript, /Thinking · resumo do provedor/);

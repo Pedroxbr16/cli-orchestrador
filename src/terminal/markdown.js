@@ -14,6 +14,12 @@ export function terminalLines(text, width, { trim = true } = {}) {
   return wrapAnsi(text, Math.max(1, width), { hard: true, trim }).split('\n');
 }
 
+export function clipLine(text, width) {
+  if (stringWidth(text) <= width) return text;
+  if (width <= 1) return width === 1 ? '…' : '';
+  return `${terminalLines(text, width - 1, { trim: false })[0]}…`;
+}
+
 function inline(tokens, colors) {
   return tokens.map((token) => {
     const text = token.tokens ? inline(token.tokens, colors) : (token.text ?? token.raw);
@@ -76,14 +82,17 @@ function renderBlocks(tokens, width, colors) {
       case 'space': return [''];
       case 'heading': return terminalLines(colors.bold.cyan(inline(token.tokens, colors)), width);
       case 'code': {
+        const language = token.lang?.split(/\s+/, 1)[0];
         const code = token.text.split('\n').map((line) => {
-          if (token.lang !== 'diff') return line;
+          if (language !== 'diff') return line;
+          if (/^(?:diff --git |--- |\+\+\+ )/.test(line)) return colors.bold(line);
+          if (line.startsWith('@@')) return colors.cyan(line);
           if (line.startsWith('+')) return colors.green(line);
           if (line.startsWith('-')) return colors.red(line);
           return line;
         }).join('\n');
         return [
-          ...terminalLines(colors.dim(`┌ ${token.lang || 'código'}`), width),
+          ...terminalLines(colors.dim(`┌ ${language === 'diff' ? 'diff · alterações' : language || 'código'}`), width),
           ...terminalLines(code, width - 2, { trim: false }).map((line) => `${colors.dim('│')} ${line}`),
           colors.dim('└'),
         ];

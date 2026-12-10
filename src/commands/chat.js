@@ -19,6 +19,7 @@ import { createChatUsage } from '../terminal/chat-usage.js';
 import { createChatView } from '../terminal/chat-view.js';
 import { createComposer } from '../terminal/composer.js';
 import { terminalText } from '../terminal/markdown.js';
+import { terminalTheme } from '../terminal/theme.js';
 import { checkFeedback, checkMakeBase, prepareMake, testMake } from '../orchestrator/make.js';
 import { consumeProposal, listProposals, readProposal, saveProposal } from '../orchestrator/proposal-store.js';
 import { appendAudit } from '../logger/audit.js';
@@ -38,6 +39,8 @@ const COMMANDS = [
   ['/models [perfil]', 'escolhe o modelo de um perfil'],
   ['/new', 'começa outra conversa sem carregar o contexto anterior'],
   ['/help', 'esta ajuda'],
+  ['/atalhos', 'mostra as teclas disponíveis no terminal'],
+  ['/atividade', 'mostra as etapas e os resumos recentes da conversa'],
   ['/escolher', 'escolhe um perfil ou volta ao modo automático'],
   ['/uso', 'mostra tokens, contexto e cota do provedor'],
   ['/thinking', 'mostra ou oculta o progresso e os resumos do provedor'],
@@ -165,14 +168,15 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
     rl.prompt(true);
   });
   const manager = new AgentManager();
-  const chalk = new Chalk({ level: pretty && !process.env.NO_COLOR ? undefined : 0 });
+  const chalk = new Chalk({ level: pretty && !Object.hasOwn(process.env, 'NO_COLOR') ? undefined : 0 });
   const say = (line = '') => output.write(line + '\n');
-  const accent = chalk.cyan;
-  const view = createChatView({ output, chalk, pretty, interactive, say });
+  const theme = terminalTheme(chalk);
+  const { accent } = theme;
+  const view = createChatView({ output, chalk, theme, pretty, interactive, say });
   let usage = createChatUsage();
   let showThinking = true;
   const composer = richTerminal ? createComposer({
-    input, output, lineInput, rl, chalk, historyLimit: HISTORY_LIMIT,
+    input, output, lineInput, rl, chalk, theme, historyLimit: HISTORY_LIMIT,
     actions: paletteActions,
     busy: () => Boolean(running),
     interrupt: () => running?.abort(),
@@ -215,6 +219,13 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
   let pendingPatch;
   let lastApplied;
   let lastCheck;
+  const activity = [];
+  const recordActivity = (detail) => {
+    const text = terminalText(detail).replace(/\s+/g, ' ').trim().slice(0, 280);
+    if (!text || activity.at(-1)?.text === text) return;
+    activity.push({ time: Date.now(), text });
+    if (activity.length > 14) activity.shift();
+  };
   const recentRequests = [];
   const chatContext = () => ({
     requests: recentRequests,
@@ -226,8 +237,16 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
       files: pendingPatch.baseline?.paths,
     },
   });
-  const proposalEvent = (id, event, details = {}) =>
-    appendAudit({ id, workflow: 'proposal', event, ...details }, { cwd }).catch(() => {});
+  const proposalEvent = (id, event, details = {}) => {
+    const label = {
+      proposed: 'Diff proposto', checking: 'Validando diff em worktree',
+      passed: 'Testes passaram na worktree', failed: 'Fluxo da proposta falhou',
+      retrying: 'Solicitada uma correção do diff', reviewed: 'Diff revisado · aguardando confirmação',
+      applied: 'Diff aplicado ao checkout', discarded: 'Proposta descartada', resumed: 'Proposta retomada',
+    }[event];
+    if (label) recordActivity(label);
+    return appendAudit({ id, workflow: 'proposal', event, ...details }, { cwd }).catch(() => {});
+  };
   const releaseProposal = async () => {
     if (pendingPatch && !pendingPatch.stored) await proposalEvent(pendingPatch.id, 'discarded');
     pendingPatch = undefined;
@@ -279,7 +298,9 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
             const { definition } = await manager.resolveAgent(current, { cwd }).catch(() => ({}));
             promptProfile = definition;
           }
-          const renderStatus = menu ? undefined : () => view.composerStatus(promptProfile, { automatic: !current });
+          const renderStatus = menu ? undefined : () => view.composerStatus(promptProfile, {
+            automatic: !current, proposal: pendingPatch, rich: richTerminal,
+          });
           if (!closed && composer) composer.prompt(prompt, renderStatus);
           else if (!closed) {
             renderStatus?.();
@@ -314,6 +335,14 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         showMenu('Menu de atalhos', SHORTCUTS);
         continue;
       }
+      if (text === '/atividade') {
+        view.activityLog(activity);
+        continue;
+      }
+      if (text === '/atalhos') {
+        view.shortcuts(richTerminal);
+        continue;
+      }
       if (text === '/thinking') {
         showThinking = !showThinking;
         say(showThinking ? 'Thinking visível neste chat.' : 'Thinking oculto neste chat.');
@@ -325,6 +354,7 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         lastApplied = undefined;
         lastCheck = undefined;
         recentRequests.length = 0;
+        activity.length = 0;
         usage = createChatUsage();
         view.clearScreen();
         welcomeVisible = false;
@@ -433,9 +463,9 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
                 `O Oraculo aplicou o diff após confirmação. Arquivos modificados: ${paths.join(', ')}.\n${previousTurn.answer}`;
             } else {
               const review = await applyProposal(diff, { cwd, baseline, cancelSignal });
-              view.answer('```diff\n' + diff + '```', 'Prévia da alteração');
+              view.answer('```diff\n' + diff + '```', 'Revisar alterações', { review: true });
               say(`Arquivos: ${review.paths.map(terminalText).join(', ')}`);
-              say('Digite /aplicar confirmar para escrever no checkout ou /aplicar cancelar para descartar.');
+              say(`Digite ${theme.activity('/aplicar confirmar')} para escrever no checkout ou ${accent('/aplicar cancelar')} para descartar.`);
               pendingPatch.approval = review;
               pendingPatch.baseline ??= review;
               await proposalEvent(id, 'reviewed', { patchHash: review.patchHash, fileCount: review.paths.length });
@@ -841,8 +871,8 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         typeof output.cursorTo === 'function' && (output.columns || 0) > 0;
       const spinner = animated
         ? ora({
-          text: auto ? 'Selecionando agente…' : showThinking ? `Thinking… · ${current}` : `${current} está respondendo…`,
-          stream: output, isEnabled: true, color: chalk.level ? 'cyan' : false,
+          text: auto ? 'Escolhendo perfil…' : showThinking ? `Thinking… · ${current}` : `${current} está respondendo…`,
+          stream: output, isEnabled: true, color: chalk.level ? 'yellow' : false,
           discardStdin: false, indent: 2,
         }).start()
         : null;
@@ -854,13 +884,16 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         if (running?.signal.aborted) return;
         if (event.type === 'summary' && summaries < 4 && event.text.trim()) {
           summaries++;
+          recordActivity(`Resumo do provedor: ${event.text}`);
           spinner?.stop();
           view.thinking(event.text.slice(0, 1500));
           spinner?.start('Preparando resposta…');
-        } else if (spinner && event.type === 'thinking') {
-          spinner.text = 'Thinking…';
-        } else if (spinner && event.type === 'working') {
-          spinner.text = 'Consultando o projeto…';
+        } else if (event.type === 'thinking') {
+          recordActivity('Thinking · provedor preparando a resposta');
+          if (spinner) spinner.text = 'Thinking…';
+        } else if (event.type === 'working') {
+          recordActivity('Agente consultando o projeto');
+          if (spinner) spinner.text = 'Consultando o projeto…';
         }
       } : undefined;
       try {
@@ -875,6 +908,7 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
           else say(selection + localFallback);
         }
         if (!engine && pretty) engine = (await manager.resolveAgent(target, { cwd })).definition?.engine;
+        recordActivity(`${target} · turno iniciado`);
         if (make) await proposalEvent(make.id, 'profile-selected', { agent: target, automatic: auto });
         running.signal.throwIfAborted();
         const prompt = make
@@ -985,8 +1019,10 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
           await usage.refresh(result.engine, { cancelSignal: running.signal });
           view.footer(usage);
         }
+        recordActivity(`${target} · turno concluído`);
       } catch (error) {
         spinner?.stop();
+        recordActivity(running.signal.aborted ? 'Turno interrompido' : 'Turno terminou com erro');
         if (make) await proposalEvent(make.id, running.signal.aborted ? 'canceled' : 'failed');
         usage.rememberLimits(engine, error.quotas);
         if (running.signal.aborted) say(chalk.yellow('Turno cancelado.'));

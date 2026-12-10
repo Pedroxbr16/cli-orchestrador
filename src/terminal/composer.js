@@ -2,7 +2,7 @@ import readline from 'node:readline';
 import { createPalette } from './palette.js';
 import { terminalText } from './markdown.js';
 
-export function createComposer({ input, output, lineInput, rl, chalk, actions, interrupt, busy, historyLimit }) {
+export function createComposer({ input, output, lineInput, rl, chalk, theme, actions, interrupt, busy, historyLimit }) {
   const originalRaw = Boolean(input.isRaw);
   let enabled = false;
   let accepting = false;
@@ -14,8 +14,8 @@ export function createComposer({ input, output, lineInput, rl, chalk, actions, i
   let nextDraft = '';
   let paste;
   let leaderUntil = 0;
-  const continuation = `  ${chalk.cyan('┃')} ${chalk.dim('…')} ${chalk.cyan('›')} `;
-  const palette = createPalette({ output, chalk, select: choose, dismiss: drawPrompt });
+  const continuation = `  ${theme.accent('┃')} ${chalk.dim('…')} ${theme.accent('›')} `;
+  const palette = createPalette({ output, chalk, theme, select: choose, dismiss: drawPrompt });
   const onEnd = () => lineInput.end();
 
   function replaceLine(text) {
@@ -129,6 +129,14 @@ export function createComposer({ input, output, lineInput, rl, chalk, actions, i
     }
     if (key.ctrl && key.name === 'p') {
       palette.show('Comandos', actions);
+      return;
+    }
+    if ((key.meta && key.name === 'p') || (key.meta && key.name === 't') || (key.ctrl && key.name === 'o')) {
+      choose(key.ctrl ? '/atividade' : key.name === 'p' ? '/models' : '/thinking');
+      return;
+    }
+    if (text === '?' && !key.meta && !key.ctrl && !rl.line && !draft.length) {
+      choose('/atalhos');
       return;
     }
     if (text === '/' && !key.meta && !key.ctrl && !rl.line && !draft.length) {
