@@ -3,6 +3,8 @@ import { knowledgeSettings } from '../knowledge/knowledge-manager.js';
 import { AgentManager } from '../agents/agent-manager.js';
 import { buildAgentContext } from '../agents/agent-context.js';
 import { assertAgentContextExecution } from '../permissions/permission-manager.js';
+import { appendAudit } from '../logger/audit.js';
+import { classifyIntent } from './route-intent.js';
 
 const normalize = (value) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const intents = {
@@ -22,12 +24,13 @@ const specialties = {
 
 const terms = (value) => normalize(value).match(/[\p{L}\p{N}]+/gu) ?? [];
 
-export async function routeTask(task, { cwd = process.cwd(), skills = [], executableOnly = false } = {}) {
+export async function routeTask(task, { cwd = process.cwd(), skills = [], executableOnly = false, semantic = false, cancelSignal } = {}) {
   if (typeof task !== 'string' || !task.trim() || task.length > 4096) throw new Error('Tarefa deve ter de 1 a 4096 caracteres.');
   if (!Array.isArray(skills) || skills.length > 20 || skills.some((skill) => typeof skill !== 'string' || !skill.trim() || skill.length > 100)) {
     throw new Error('Informe até 20 skills não vazias.');
   }
   const config = await knowledgeSettings(cwd);
+  const classify = semantic && Boolean(config.routing?.semantic);
   const entries = await listAgents({ cwd });
   const registered = new Map(entries.filter(({ agent }) => agent).map(({ name, agent }) => [name, agent]));
   const words = terms(task);
@@ -36,7 +39,8 @@ export async function routeTask(task, { cwd = process.cwd(), skills = [], execut
   const required = [...new Set(skills.map(normalize))];
   const candidates = [];
   const ignored = entries.filter((entry) => entry.error).map(({ name, error }) => ({ name, error }));
-  const manager = executableOnly ? new AgentManager() : null;
+  const manager = executableOnly || classify ? new AgentManager() : null;
+  const catalog = new Map();
   for (const { agent } of entries) {
     if (!agent) continue;
     const profiles = (agent.useSkillsFrom ?? []).map((name) => registered.get(name));
@@ -56,6 +60,10 @@ export async function routeTask(task, { cwd = process.cwd(), skills = [], execut
         continue;
       }
     }
+    if (classify) catalog.set(agent.name, {
+      name: agent.name, role: agent.role, description: agent.description.slice(0, 280),
+      skills: available.slice(0, 12), ...agent.routing,
+    });
     const reasons = [];
     let score = required.length * 10;
     if (required.length) reasons.push('skills solicitadas: ' + required.join(', '));
@@ -86,23 +94,40 @@ export async function routeTask(task, { cwd = process.cwd(), skills = [], execut
   }
   candidates.sort((a, b) => b.score - a.score || a.agent.localeCompare(b.agent));
   if (!candidates.length && required.length) throw new Error('Nenhum agent válido possui todas as skills solicitadas.');
-  if (candidates[0]?.score > 0) return { selected: candidates[0], candidates, fallback: false, ignored };
+  const [first, second] = candidates;
   const configured = candidates.find((candidate) => candidate.agent === config.agents.default);
   const general = candidates.find((candidate) => normalize(candidate.role) === 'developer');
-  const fallback = configured ?? general ?? candidates[0];
+  const fallback = configured ?? general ?? first;
   if (!fallback) {
-    if (executableOnly && entries.some(({ agent }) => agent)) {
+    if (manager && entries.some(({ agent }) => agent)) {
       throw new Error('Nenhum perfil pode executar com a política atual. Confira /agents ou instale os perfis de leitura com /iniciar.');
     }
     throw new Error('Nenhum agent personalizado válido está disponível. Defina um perfil em agents/.');
   }
-  return {
-    selected: {
+  const report = { selected: first, candidates, fallback: first.score === 0, ignored };
+  if (report.fallback) {
+    report.selected = {
       ...fallback,
       reasons: [configured
         ? 'sem correspondência; usando agents.default'
         : general ? 'sem correspondência; usando perfil geral' : 'sem correspondência; usando primeiro perfil disponível'],
-    },
-    candidates, fallback: true, ignored,
+    };
+  }
+  if (!semantic) return report;
+  if (!classify) return { ...report, semantic: 'disabled' };
+  if (!second || (first.score > required.length * 10 && first.score - second.score >= 3)) {
+    return { ...report, semantic: 'clear' };
+  }
+  if (candidates.length > 12) return { ...report, semantic: 'candidate-limit' };
+  const intent = await classifyIntent(task, candidates.map(({ agent }) => catalog.get(agent)), { cwd, config, cancelSignal });
+  const selected = candidates.find(({ agent }) => agent === intent.agent);
+  await appendAudit({
+    workflow: 'routing', event: intent.status, agent: selected?.agent ?? report.selected.agent,
+    localAgent: report.selected.agent, candidateCount: candidates.length,
+  }, { cwd }).catch(() => {});
+  if (!selected) return { ...report, semantic: intent.status };
+  return {
+    ...report, fallback: false, semantic: intent.status,
+    selected: { ...selected, reasons: ['intenção classificada entre perfis elegíveis', ...selected.reasons] },
   };
 }

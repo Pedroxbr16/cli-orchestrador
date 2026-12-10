@@ -5,6 +5,10 @@ reasoningEffort: xhigh
 role: developer
 skills: [nodejs]
 useSkillsFrom: [frontend, backend, infra]
+routing:
+  when: Implementar uma mudança geral ou coordenar trabalho que cruza várias áreas.
+  avoid: O pedido tem um único domínio especializado ou pede apenas planejamento ou revisão.
+  examples: ["Corrija o arredondamento em valores negativos.", "Implemente o fluxo completo da tela até a gravação."]
 knowledge: []
 knowledgeWrite: both
 permissions:

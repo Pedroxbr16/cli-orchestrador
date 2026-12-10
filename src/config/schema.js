@@ -25,6 +25,12 @@ export const configSchema = z.object({
   runtime: z.object({
     timeout: z.number().int().min(1).max(2147483647).default(defaults.runtime.timeout),
   }).strict().prefault({}),
+  routing: z.object({
+    semantic: z.object({
+      model: z.string().max(200).regex(/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._:/@-]+$/),
+      timeoutMs: z.number().int().min(100).max(15000).default(4000),
+    }).strict().optional(),
+  }).strict().optional(),
   workflow: z.object({
     test: z.tuple([
       z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$/),

@@ -3,6 +3,10 @@ description: APIs, regras de negócio, persistência e integrações
 engine: codex
 role: backend
 skills: [backend, api, sql, persistencia, integracoes]
+routing:
+  when: Mudar regras de negócio, contratos de API, persistência ou integração entre serviços.
+  avoid: A mudança é só visual ou trata apenas da operação da infraestrutura.
+  examples: ["A cobrança dispara duas vezes para o mesmo pedido.", "Como receber eventos duplicados sem reprocessá-los?"]
 knowledge: [global/especialidades/backend.md]
 permissions:
   filesystem: read-only

@@ -3,6 +3,10 @@ description: Interface, acessibilidade, responsividade e design system
 engine: codex
 role: frontend
 skills: [frontend, ui, ux, css, design-system, acessibilidade]
+routing:
+  when: Corrigir comportamento visual, navegação, acessibilidade ou interação com a interface.
+  avoid: A tela só exibe um problema cuja correção é exclusivamente no servidor ou no deploy.
+  examples: ["Com Tab não consigo chegar ao botão de fechar.", "No celular os campos somem para fora da tela."]
 knowledge: [global/especialidades/frontend.md]
 permissions:
   filesystem: read-only

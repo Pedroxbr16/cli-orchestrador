@@ -42,7 +42,7 @@ const COMMANDS = [
   ['/aplicar [confirmar|cancelar]', 'revisa ou aplica a última proposta de código'],
   ['/fazer <tarefa>', 'planeja e testa em worktree; só aplica após confirmação'],
   ['/iniciar', 'instala os perfis de leitura e suas referências neste projeto'],
-  ['/rota <tarefa>', 'mostra a especialidade e o perfil que receberiam uma tarefa'],
+  ['/rota [--semantica] <tarefa>', 'explica o perfil escolhido e, se solicitado, consulta o classificador'],
   ['/agents', 'lista perfis, engines, modelos e permissões'],
   ['/agent [nome]', 'mostra o agente atual ou troca de agente'],
   ['/agent options', 'lista engines e formatos de modelo'],
@@ -213,10 +213,10 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
   let lastApplied;
   const proposalEvent = (id, event, details = {}) =>
     appendAudit({ id, workflow: 'proposal', event, ...details }, { cwd }).catch(() => {});
-  const route = async (task) => {
-    const report = await routeTask(task, { cwd, executableOnly: interactive });
+  const route = async (task, semantic) => {
+    const report = await routeTask(task, { cwd, executableOnly: interactive, semantic, cancelSignal: running?.signal });
     const previous = report.fallback && report.candidates.find(({ agent }) => agent === previousTurn?.agent);
-    return previous ? { ...previous, reasons: ['continuando a conversa'] } : report.selected;
+    return previous ? { ...report, selected: { ...previous, reasons: ['continuando a conversa'] } } : report;
   };
   const hist = [];
   try {
@@ -535,16 +535,33 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         continue;
       }
       if (text === '/rota' || text.startsWith('/rota ')) {
-        const task = text.slice('/rota'.length).trim();
+        const request = text.slice('/rota'.length).trim();
+        const semantic = /^--semantica(?:\s|$)/.test(request);
+        const task = semantic ? request.slice('--semantica'.length).trim() : request;
         if (!task) {
-          say('Uso: /rota <tarefa>');
+          say('Uso: /rota [--semantica] <tarefa>');
           continue;
         }
+        if (semantic) running = new AbortController();
         try {
-          const selected = await route(task);
+          const { selected, semantic: classification } = await route(task, semantic);
           say(`${accent('→')} ${selected.agent} (${selected.role}): ${selected.reasons.join('; ')}`);
+          if (classification && classification !== 'selected') {
+            const explanation = {
+              disabled: 'classificador desativado',
+              clear: 'a rota local foi suficiente',
+              'candidate-limit': 'catálogo acima do limite do classificador',
+              abstained: 'classificador não escolheu um perfil',
+              timeout: 'classificador excedeu o tempo limite',
+              unavailable: 'classificador indisponível',
+              invalid: 'resposta do classificador inválida',
+            };
+            say(`Roteamento local · ${explanation[classification]}.`);
+          }
         } catch (error) {
-          say(chalk.red(`Erro: ${error.message}`));
+          say(running?.signal.aborted ? 'Roteamento cancelado.' : chalk.red(`Erro: ${error.message}`));
+        } finally {
+          running = null;
         }
         continue;
       }
@@ -781,13 +798,14 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
       } : undefined;
       try {
         if (auto) {
-          const selected = await route(make?.task ?? text);
+          const { selected, semantic } = await route(make?.task ?? text, true);
           target = selected.agent;
           engine = selected.engine;
           const reason = selected.reasons.join('; ') || 'padrão';
           const selection = `→ ${target}: ${reason}`;
-          if (spinner) spinner.text = showThinking ? `${selection} · Thinking…` : selection;
-          else say(selection);
+          const localFallback = ['timeout', 'invalid', 'unavailable'].includes(semantic) ? ' · usando rota local' : '';
+          if (spinner) spinner.text = showThinking ? `${selection}${localFallback} · Thinking…` : selection + localFallback;
+          else say(selection + localFallback);
         }
         if (!engine && pretty) engine = (await manager.resolveAgent(target, { cwd })).definition?.engine;
         if (make) await proposalEvent(make.id, 'profile-selected', { agent: target, automatic: auto });

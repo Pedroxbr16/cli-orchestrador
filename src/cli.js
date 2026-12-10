@@ -191,9 +191,10 @@ sessions.command('show').argument('<id>')
   .action(agentAction(async (id) => console.log(JSON.stringify(await readSession(id), null, 2))));
 
 program.command('route')
-  .description('Seleciona um agent e explica os critérios; não executa')
+  .description('Seleciona um agent e explica os critérios sem executar a tarefa')
   .argument('<task>')
   .option('--skill <skill>', 'Skill obrigatória; pode repetir', (value, previous) => [...previous, value], [])
+  .option('--semantic', 'Permite consultar o classificador configurado quando a rota for ambígua')
   .action(agentAction((task, options) => routeCommand(task, options)));
 
 program.command('chat')

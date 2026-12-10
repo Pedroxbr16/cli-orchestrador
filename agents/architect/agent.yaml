@@ -5,6 +5,10 @@ model: gpt-6-astra
 reasoningEffort: high
 role: architect
 skills: [architecture]
+routing:
+  when: Definir limites de módulos, ponderar alternativas ou planejar uma migração antes de implementar.
+  avoid: O pedido já especifica a mudança e quer código ou revisão de um diff.
+  examples: ["Onde deve morar a regra de autorização?", "Como separar o processamento sem parar a aplicação?"]
 knowledge: []
 knowledgeWrite: both
 permissions:

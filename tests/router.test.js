@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAgent } from '../src/agents/agent-loader.js';
@@ -89,4 +90,74 @@ test('linha de base do roteamento automático com os perfis distribuídos', asyn
       assert.ok(report.selected.reasons.length);
     });
   }
+});
+
+test('roteamento semântico só consulta o modelo em casos ambíguos e valida perfis elegíveis', async (t) => {
+  const cwd = await fixture(t);
+  await writeFile(join(cwd, 'oraculo.config.json'), JSON.stringify({
+    agents: { default: 'backend' },
+    routing: { semantic: { model: 'teste/rapido', timeoutMs: 1000 } },
+  }));
+  await writeFile(join(cwd, 'agents/backend/agent.yaml'),
+    'name: backend\ndescription: integrações\nengine: codex\nrole: developer\nskills: [integracoes]\n' +
+    'permissions: { filesystem: read-only, gitLocal: read-only }\n');
+  await writeFile(join(cwd, 'agents/security/agent.yaml'),
+    'name: security\ndescription: autorização\nengine: codex\nrole: security\nskills: [oauth]\n' +
+    'permissions: { filesystem: read-only, gitLocal: read-only }\n' +
+    'routing: { when: acesso indevido, avoid: revisão visual, examples: ["Perdi acesso, mas ainda consigo entrar."] }\n');
+  await createAgent('bloqueado', { cwd, engine: 'codex', role: 'reviewer' });
+  await writeFile(join(cwd, 'agents/backend/prompt.md'), 'Instrução privada: nunca incluir no catálogo.');
+
+  const requests = [];
+  let response = '{"agent":"security"}';
+  const server = createServer(async (request, reply) => {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    requests.push({ path: request.url, body: JSON.parse(body) });
+    if (response === undefined) {
+      reply.writeHead(503).end();
+      return;
+    }
+    reply.writeHead(200, { 'Content-Type': 'application/json' });
+    reply.end(JSON.stringify({ data: { text: response } }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const saved = process.env.ORACULO_OPENCODE_URL;
+  process.env.ORACULO_OPENCODE_URL = `http://127.0.0.1:${server.address().port}`;
+  t.after(() => {
+    if (saved === undefined) delete process.env.ORACULO_OPENCODE_URL;
+    else process.env.ORACULO_OPENCODE_URL = saved;
+  });
+
+  const task = 'Perdi acesso, mas ainda consigo entrar.';
+  assert.equal((await routeTask(task, { cwd })).selected.agent, 'backend');
+  assert.equal((await routeTask('autenticação OAuth', { cwd, semantic: true })).semantic, 'clear');
+  assert.equal((await routeTask(task, { cwd, semantic: true, skills: ['oauth'] })).selected.agent, 'security');
+  assert.equal(requests.length, 0);
+
+  const report = await routeTask(task, { cwd, semantic: true });
+  assert.equal(report.selected.agent, 'security');
+  assert.equal(report.semantic, 'selected');
+  assert.match(report.selected.reasons[0], /perfis elegíveis/);
+  assert.equal(requests[0].path, '/api/experimental/generate/text');
+  assert.deepEqual(requests[0].body.model, { providerID: 'teste', id: 'rapido' });
+  assert.match(requests[0].body.prompt, /acesso indevido/);
+  assert.doesNotMatch(requests[0].body.prompt, /bloqueado|Instrução privada/);
+
+  for (const [answer, status] of [
+    ['{"agent":"bloqueado"}', 'invalid'],
+    ['{"agent":"security","ignore":true}', 'invalid'],
+    ['{"agent":null}', 'abstained'],
+    [undefined, 'unavailable'],
+  ]) {
+    response = answer;
+    const fallback = await routeTask(task, { cwd, semantic: true });
+    assert.equal(fallback.semantic, status);
+    assert.equal(fallback.selected.agent, 'backend');
+  }
+  assert.equal(requests.length, 5);
+  const audit = await readFile(join(cwd, '.oraculo/logs/agents.jsonl'), 'utf8');
+  assert.match(audit, /"workflow":"routing","event":"selected","agent":"security","localAgent":"backend"/);
+  assert.doesNotMatch(audit, /Perdi acesso|Instrução privada/);
 });

@@ -3,6 +3,10 @@ description: Build, CI/CD, infraestrutura como código e operação
 engine: codex
 role: infra
 skills: [infra, devops, docker, kubernetes, terraform, ci-cd, observabilidade]
+routing:
+  when: Trabalhar em build, CI, provisionamento, deploy, rollback ou observabilidade operacional.
+  avoid: A alteração corrige somente regra de negócio ou interação na aplicação.
+  examples: ["O artefato anterior não voltou quando reverti a versão.", "O ambiente de teste nunca chega a ficar pronto."]
 knowledge: [global/especialidades/infra.md]
 permissions:
   filesystem: read-only

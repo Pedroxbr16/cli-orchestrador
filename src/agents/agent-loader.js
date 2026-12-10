@@ -15,6 +15,11 @@ export const agentSchema = z.object({
   role: z.string().trim().min(1).max(100).default('developer'),
   skills: z.array(z.string().trim().min(1).max(100)).max(100).default([]),
   useSkillsFrom: z.array(nameSchema).max(3).optional(),
+  routing: z.object({
+    when: z.string().trim().min(1).max(280),
+    avoid: z.string().trim().min(1).max(280),
+    examples: z.array(z.string().trim().min(1).max(160)).max(3).optional(),
+  }).strict().optional(),
   knowledge: z.array(z.string().trim().min(1).max(300)).max(100).default([]),
   knowledgeWrite: z.enum(['disabled', 'project', 'global', 'both']).optional(),
   permissions: z.object({

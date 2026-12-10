@@ -87,6 +87,28 @@ a tarefa; `/rota <tarefa>` é opcional e explica a seleção sem usar um modelo.
 Para trocar o provedor de um perfil no chat, use, por exemplo,
 `/agent config backend engine claude` e depois `/agent config backend model sonnet`.
 
+### Roteamento por intenção
+
+O modo `auto` usa a classificação local por padrão. Para consultar um modelo
+quando dois perfis ficam próximos ou o pedido não tem sinais claros, configure
+o servidor [OpenCode V2](#conectar-opencode-v2) e acrescente ao `oraculo.config.json`:
+
+```json
+{
+  "routing": {
+    "semantic": { "model": "provedor/modelo", "timeoutMs": 4000 }
+  }
+}
+```
+
+O classificador recebe o pedido e um catálogo curto de perfis elegíveis, sem
+histórico, memória, conhecimento recuperado ou arquivos do projeto. Casos claros
+continuam locais; se a resposta for inválida, o serviço falhar ou o modelo não
+escolher um perfil, o Oraculo usa a rota local. Para testar explicitamente, use
+`/rota --semantica <tarefa>` ou `oraculo route --semantic "<tarefa>"`.
+Perfis podem declarar `routing.when`, `routing.avoid` e até três `routing.examples`
+no `agent.yaml` para explicar quando suas skills se aplicam.
+
 ### Conectar provedores pelo chat
 
 Abra `/connect` e escolha uma opção, ou use `/connect codex`,

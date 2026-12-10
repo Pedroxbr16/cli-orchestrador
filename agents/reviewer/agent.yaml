@@ -5,6 +5,10 @@ model: gpt-5.6-terra
 reasoningEffort: high
 role: reviewer
 skills: [code-review]
+routing:
+  when: Avaliar alterações existentes, apontar regressões e lacunas de teste com evidências.
+  avoid: O usuário pede para implementar uma alteração nova ou focar exclusivamente em segurança.
+  examples: ["O que pode quebrar com este diff?", "Quais casos a mudança deixou sem teste?"]
 knowledge: []
 knowledgeWrite: both
 permissions:

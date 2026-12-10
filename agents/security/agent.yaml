@@ -5,6 +5,10 @@ model: gpt-5.6-sol
 reasoningEffort: high
 role: security
 skills: [security-review]
+routing:
+  when: Revisar defensivamente autenticação, autorização, segredos ou tratamento de dados sensíveis.
+  avoid: O pedido é uma revisão geral de código sem objetivo de segurança.
+  examples: ["Uma pessoa ainda acessa o painel depois de perder a permissão?", "Há dados sensíveis chegando aos logs?"]
 knowledge: []
 knowledgeWrite: both
 permissions:
