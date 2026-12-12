@@ -84,6 +84,56 @@ test('chat responde turnos e encerra com /sair', async (t) => {
   assert.match(text(), /Sessão encerrada \(1 turno\(s\)\)/);
 });
 
+test('chat retoma o contexto salvo em outra sessão sem reaproveitar aprovação', async (t) => {
+  const cwd = await repository(t);
+  await proposeFileChange('hello', 'revisado');
+  const initial = session(['altere sample.txt; token=credencial-teste', '/aplicar', '/salvar', '/sair']);
+  await chatCommand({ agent: 'revisor', cwd, ...initial });
+  const id = initial.text().match(/Conversa salva · \/resume ([\da-f-]+)/)?.[1];
+  assert.ok(id);
+  const file = join(cwd, '.oraculo/conversations', `${id}.json`);
+  const stored = await readFile(file, 'utf8');
+  assert.match(stored, /token=\[REDACTED\]/);
+  assert.doesNotMatch(stored, /credencial-teste/);
+  // Registros das versões anteriores não contêm a lista de turnos compactados.
+  const { turn, requests } = JSON.parse(stored);
+  await writeFile(file, JSON.stringify({ turn, requests }));
+
+  const resumed = session(['/resume', '1', '/context', '/aplicar confirmar', 'detalhe a proposta', '/clear', '/context', '/sair']);
+  const result = await chatCommand({ agent: 'revisor', cwd, ...resumed });
+  assert.equal(result.turns, 1);
+  assert.match(resumed.text(), /Retomar conversa[\s\S]*Conversa retomada/);
+  assert.match(resumed.text(), /Último turno: revisor · codex · padrão[\s\S]*Proposta: nenhuma/);
+  assert.match(resumed.text(), /Revise o diff com \/aplicar antes de confirmar/);
+  assert.match(resumed.text(), /Retomou o turno anterior/);
+  assert.match(resumed.text(), /Nova conversa[\s\S]*Último turno: nenhum/);
+  assert.equal(await readFile(join(cwd, 'sample.txt'), 'utf8'), 'hello\n');
+});
+
+test('chat retoma respostas antigas compactadas e só as envia ao perfil e modelo de origem', async (t) => {
+  const cwd = await repository(t);
+  const codex = join(process.env.PATH.split(':')[0], 'codex');
+  const capture = join(cwd, 'prompts-capturados');
+  await writeFile(codex, FAKE.replace(/\nexit 0\n$/, () =>
+    `\ncase "$prev" in *"TAREFA:
+primeira tarefa"*) printf 'decisão anterior; token=credencial-antiga\\n' > "$out";; esac
+printf '%s\\000' "$prev" >> "${capture}"\nexit 0\n`));
+  const initial = session(['primeira tarefa', 'segunda tarefa', '/salvar', '/sair']);
+  await chatCommand({ agent: 'revisor', cwd, ...initial });
+  const id = initial.text().match(/Conversa salva · \/resume ([\da-f-]+)/)?.[1];
+  assert.ok(id);
+
+  const resumed = session([
+    `/resume ${id}`, '/context', 'terceira tarefa', '/agent config revisor model outro', 'quarta tarefa', '/sair',
+  ]);
+  await chatCommand({ agent: 'revisor', cwd, ...resumed });
+  assert.match(resumed.text(), /Turnos compactados: 1/);
+  const [, , matching, changedModel] = (await readFile(capture, 'utf8')).split('\0');
+  assert.match(matching, /"history":\[\{"task":"primeira tarefa","answer":"decisão anterior; token=\[REDACTED\]/);
+  assert.doesNotMatch(matching, /credencial-antiga/);
+  assert.doesNotMatch(changedModel, /"history"|TURNO ANTERIOR DESTE CHAT|decisão anterior/);
+});
+
 test('chat prepara perfis em um projeto novo e responde à primeira tarefa sem /iniciar', async (t) => {
   const cwd = await repository(t);
   await rm(join(cwd, 'agents'), { recursive: true });
@@ -498,7 +548,7 @@ test('com TTY o visual usa marca, prompt limpo e resposta identificada pelo agen
   assert.equal(result.turns, 1);
   assert.match(text, /◈ Oraculo\s+\/\s+Chat de desenvolvimento/);
   assert.match(text, /Projeto .*Perfil revisor\s+·\s+Só leitura/);
-  assert.match(text, /┃ revisor ›/);
+  assert.match(text, /❯ revisor ·/);
   assert.match(text, /● revisor[\s\S]*│ resposta simulada/);
   assert.match(text, /┌─+┬─+┐/);
   assert.match(text, /│ Testes\s+│ OK\s+│/);
@@ -526,7 +576,7 @@ test('TTY troca o banner pela conversa e mostra tokens reais e cota no painel', 
     write(chunk, _encoding, callback) {
       const text = chunk.toString();
       transcript += text;
-      if (/┃ (auto|revisor) › $/.test(text) && commands.length) {
+      if (/❯ (auto|revisor) · $/.test(text) && commands.length) {
         const command = commands.shift();
         queueMicrotask(() => input.write(command + '\r'));
       }
@@ -547,8 +597,10 @@ test('TTY troca o banner pela conversa e mostra tokens reais e cota no painel', 
   assert.equal(clears, 1);
   assert.match(transcript, /Você  revise sample\.txt/);
   assert.match(transcript, /Auto · perfil escolhido ao enviar/);
+  assert.match(transcript, /Modelo a definir\s+·\s+Provedor a definir\s+·\s+Effort a definir/);
+  assert.match(transcript, /Respondendo: revisor\s+·\s+Modelo modelo-teste\s+·\s+Provedor OpenAI · Codex\s+·\s+Effort high/);
   assert.match(transcript, /Último turno: revisor\s+·\s+Modelo modelo-teste/);
-  assert.match(transcript, /╭ Modelo modelo-teste\s+·\s+Provedor OpenAI · Codex\s+·\s+Esforço high/);
+  assert.match(transcript, /╭ Modelo modelo-teste\s+·\s+Provedor OpenAI · Codex\s+·\s+Effort high/);
   assert.match(transcript, /Thinking · resumo do provedor/);
   assert.equal(transcript.match(/Resumo simulado do provedor\./g)?.length, 1);
   assert.match(transcript, /120 tokens no turno/);

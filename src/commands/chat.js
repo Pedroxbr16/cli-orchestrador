@@ -22,6 +22,8 @@ import { terminalText } from '../terminal/markdown.js';
 import { terminalTheme } from '../terminal/theme.js';
 import { checkFeedback, checkMakeBase, prepareMake, testMake } from '../orchestrator/make.js';
 import { consumeProposal, listProposals, readProposal, saveProposal } from '../orchestrator/proposal-store.js';
+import { listConversations, readConversation, saveConversation } from '../orchestrator/conversation-store.js';
+import { compactChatTurn, OLDER_TURN, OLDER_TURN_LIMIT } from '../orchestrator/chat-context.js';
 import { appendAudit } from '../logger/audit.js';
 import { redact } from '../memory/memory-manager.js';
 import { codexModels } from '../agents/adapters/codex-quotas.js';
@@ -38,6 +40,10 @@ const COMMANDS = [
   ['/connect [provedor]', 'verifica conexões e abre o login oficial do provedor'],
   ['/models [perfil]', 'escolhe o modelo de um perfil'],
   ['/new', 'começa outra conversa sem carregar o contexto anterior'],
+  ['/clear', 'começa outra conversa (atalho para /new)'],
+  ['/context', 'mostra o contexto disponível para o próximo turno'],
+  ['/salvar', 'guarda localmente o contexto desta conversa'],
+  ['/resume [id]', 'escolhe uma conversa salva neste projeto'],
   ['/help', 'esta ajuda'],
   ['/atalhos', 'mostra as teclas disponíveis no terminal'],
   ['/atividade', 'mostra as etapas e os resumos recentes da conversa'],
@@ -226,8 +232,10 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
     if (activity.length > 14) activity.shift();
   };
   const recentRequests = [];
+  const olderTurns = [];
   const chatContext = () => ({
     requests: recentRequests,
+    olderTurns,
     lastCheck,
     appliedFiles: lastApplied,
     proposal: pendingPatch && {
@@ -249,6 +257,17 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
   const releaseProposal = async () => {
     if (pendingPatch && !pendingPatch.stored) await proposalEvent(pendingPatch.id, 'discarded');
     pendingPatch = undefined;
+  };
+  const resetConversation = async () => {
+    await releaseProposal();
+    previousTurn = undefined;
+    lastApplied = undefined;
+    lastCheck = undefined;
+    recentRequests.length = 0;
+    olderTurns.length = 0;
+    activity.length = 0;
+    usage = createChatUsage();
+    welcomeVisible = false;
   };
   const persistProposal = async (proposal) => {
     if (!config.chat?.persistProposals || proposal.stored) return;
@@ -293,24 +312,31 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
     composer?.activate();
     for (;;) {
       const label = menu ? 'opção' : (current ?? 'auto');
+      let promptProfile = current ? undefined : previousTurn;
+      let resolvedProfile;
       if (pretty) {
-        const prompt = `  ${accent('┃')} ${chalk.bold(label)} ${accent('›')} `;
-        if (interactive && !closed) {
-          let promptProfile = previousTurn;
-          if (current) {
-            const { definition } = await manager.resolveAgent(current, { cwd }).catch(() => ({}));
-            promptProfile = definition;
+        const prompt = `  ${accent('❯')} ${chalk.bold(label)} ${chalk.dim('·')} `;
+        if (current && !closed) {
+          const { definition } = await manager.resolveAgent(current, { cwd }).catch(() => ({}));
+          resolvedProfile = definition;
+          promptProfile = definition;
+          if (definition && previousTurn?.agent === current && previousTurn.engine === definition.engine &&
+              previousTurn.model === (definition.model ?? null)) {
+            promptProfile = { ...definition, actualModel: previousTurn.actualModel };
           }
-          const renderStatus = menu ? undefined : () => view.composerStatus(promptProfile, {
-            automatic: !current, proposal: pendingPatch, rich: richTerminal,
-          });
-          if (!closed && composer) composer.prompt(prompt, renderStatus);
+        }
+        const renderStatus = () => view.composerStatus(promptProfile, {
+          automatic: !current, proposal: pendingPatch, rich: richTerminal && !menu,
+        });
+        if (interactive && !closed) {
+          if (composer) composer.prompt(prompt, renderStatus, view.profileFields(promptProfile, !current));
           else if (!closed) {
-            renderStatus?.();
+            renderStatus();
             rl.setPrompt(prompt);
             rl.prompt(true);
           }
         } else if (!interactive) {
+          renderStatus();
           output.write(prompt);
         }
       } else {
@@ -346,21 +372,54 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         view.shortcuts(richTerminal);
         continue;
       }
+      if (text === '/context') {
+        view.context({ current, previousTurn, olderTurns, requests: recentRequests, pendingPatch, lastCheck, lastApplied },
+          usage.last?.usage?.context);
+        continue;
+      }
+      if (text === '/salvar') {
+        if (!previousTurn) {
+          say('Envie uma tarefa e aguarde a resposta antes de salvar o contexto.');
+          continue;
+        }
+        try {
+          const id = await saveConversation(previousTurn, { cwd, requests: recentRequests, olderTurns });
+          say(`Conversa salva · /resume ${id}`);
+        } catch (error) {
+          say(chalk.red(`Não foi possível salvar a conversa: ${terminalText(error.message)}`));
+        }
+        continue;
+      }
+      if (text === '/resume' || text.startsWith('/resume ')) {
+        try {
+          const id = text.slice('/resume'.length).trim();
+          if (!id) {
+            const entries = await listConversations({ cwd });
+            if (!entries.length) say('Nenhuma conversa salva neste projeto. Use /salvar para guardar o contexto.');
+            else showMenu('Retomar conversa', entries.map(({ id, time }) =>
+              [`/resume ${id}`, `${new Date(time).toLocaleString('pt-BR')} · ${id}`]));
+            continue;
+          }
+          const saved = await readConversation(id, { cwd });
+          await resetConversation();
+          previousTurn = saved.turn;
+          recentRequests.push(...saved.requests);
+          olderTurns.push(...saved.olderTurns);
+          recordActivity(`Conversa retomada · último turno: ${previousTurn.agent}`);
+          say(`Conversa retomada · último turno: ${previousTurn.agent}. Digite sua próxima mensagem ou use /context.`);
+        } catch (error) {
+          say(chalk.red(`Não foi possível retomar a conversa: ${terminalText(error.message)}`));
+        }
+        continue;
+      }
       if (text === '/thinking') {
         showThinking = !showThinking;
         say(showThinking ? 'Thinking visível neste chat.' : 'Thinking oculto neste chat.');
         continue;
       }
-      if (text === '/new') {
-        previousTurn = undefined;
-        await releaseProposal();
-        lastApplied = undefined;
-        lastCheck = undefined;
-        recentRequests.length = 0;
-        activity.length = 0;
-        usage = createChatUsage();
+      if (text === '/new' || text === '/clear') {
+        await resetConversation();
         view.clearScreen();
-        welcomeVisible = false;
         say('Nova conversa · contexto e contador reiniciados.');
         continue;
       }
@@ -863,7 +922,7 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         say(chalk.yellow('Comando desconhecido. Use Ctrl+P para abrir a paleta.'));
         continue;
       }
-      view.beginTurn(text, welcomeVisible);
+      if (view.beginTurn(text, welcomeVisible) && auto) view.composerStatus(undefined, { automatic: true });
       welcomeVisible = false;
       const animated = interactive && process.env.TERM !== 'dumb' &&
         typeof output.cursorTo === 'function' && (output.columns || 0) > 0;
@@ -876,7 +935,8 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         : null;
       running = new AbortController();
       let target = current;
-      let engine;
+      let turnProfile = resolvedProfile;
+      let progress = showThinking ? `Thinking… · ${current}` : `${current} está respondendo…`;
       let summaries = 0;
       const onProgress = interactive && showThinking ? (event) => {
         if (running?.signal.aborted) return;
@@ -885,6 +945,7 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
           recordActivity(`Resumo do provedor: ${event.text}`);
           spinner?.stop();
           view.thinking(event.text.slice(0, 1500));
+          view.composerStatus(turnProfile, { active: target });
           spinner?.start('Preparando resposta…');
         } else if (event.type === 'thinking') {
           recordActivity('Thinking · provedor preparando a resposta');
@@ -898,14 +959,18 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         if (auto) {
           const { selected, semantic } = await route(make?.task ?? text, true);
           target = selected.agent;
-          engine = selected.engine;
+          turnProfile = selected;
           const reason = selected.reasons.join('; ') || 'padrão';
           const selection = `→ ${target}: ${reason}`;
           const localFallback = ['timeout', 'invalid', 'unavailable'].includes(semantic) ? ' · usando rota local' : '';
-          if (spinner) spinner.text = showThinking ? `${selection}${localFallback} · Thinking…` : selection + localFallback;
-          else say(selection + localFallback);
+          progress = showThinking ? `${selection}${localFallback} · Thinking…` : selection + localFallback;
+          if (!spinner) say(selection + localFallback);
         }
-        if (!engine && pretty) engine = (await manager.resolveAgent(target, { cwd })).definition?.engine;
+        if (pretty) {
+          spinner?.stop();
+          view.composerStatus(turnProfile, { active: target });
+          spinner?.start(progress);
+        }
         recordActivity(`${target} · turno iniciado`);
         if (make) await proposalEvent(make.id, 'profile-selected', { agent: target, automatic: auto });
         running.signal.throwIfAborted();
@@ -927,6 +992,11 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         const diff = extractProposal(result.output);
         if (result?.output) {
           view.answer(result.output, target);
+          if (previousTurn) {
+            const { agent, engine, model } = previousTurn;
+            olderTurns.push({ agent, engine, model, ...compactChatTurn(previousTurn, OLDER_TURN) });
+            if (olderTurns.length > OLDER_TURN_LIMIT) olderTurns.shift();
+          }
           previousTurn = {
             agent: target, engine: result.engine, model: result.model, actualModel: result.actualModel,
             reasoningEffort: result.reasoningEffort, task: make?.task ?? text, answer: result.output,
@@ -1022,7 +1092,7 @@ export async function chatCommand({ agent, auto = false, cwd = process.cwd(), in
         spinner?.stop();
         recordActivity(running.signal.aborted ? 'Turno interrompido' : 'Turno terminou com erro');
         if (make) await proposalEvent(make.id, running.signal.aborted ? 'canceled' : 'failed');
-        usage.rememberLimits(engine, error.quotas);
+        usage.rememberLimits(turnProfile?.engine, error.quotas);
         if (running.signal.aborted) say(chalk.yellow('Turno cancelado.'));
         else say(chalk.red(`Erro${error.code ? ` (${error.code})` : ''}: ${error.message}`));
       } finally {

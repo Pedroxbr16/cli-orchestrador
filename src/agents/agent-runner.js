@@ -9,6 +9,7 @@ import { listDocuments, selectDocuments } from '../knowledge/knowledge-manager.j
 import { searchDocuments } from '../knowledge/retriever.js';
 import { automaticKnowledgeDocuments, extractAgentKnowledge, persistAgentKnowledge } from '../knowledge/agent-knowledge.js';
 import { appendAudit } from '../logger/audit.js';
+import { compactChatTurn, LATEST_TURN, sameChatProfile, selectChatHistory } from '../orchestrator/chat-context.js';
 
 export async function prepareAgentRun({ agent, prompt, knowledgeQuery = prompt, cwd = process.cwd() }) {
   const config = await loadConfig({ cwd });
@@ -80,17 +81,19 @@ export async function runAgent(options) {
   if (options.previous) context.previous = options.previous;
   if (options.knowledgeWrite === false) context.knowledgeWrite = 'disabled';
   if (options.terminalMarkdown) context.terminalMarkdown = true;
-  if (previous && previous.agent === context.agent && previous.engine === context.engine &&
-      previous.model === context.model) {
-    context.conversation = { task: previous.task.slice(0, 1500), answer: previous.answer.slice(0, 3500) };
+  if (sameChatProfile(previous, context)) {
+    context.conversation = compactChatTurn(previous, LATEST_TURN);
   }
   if (options.chatContext) {
-    const { requests, proposal, lastCheck, appliedFiles } = options.chatContext;
-    const relevant = requests.filter(({ engine, model }) => engine === context.engine &&
-      (engine !== 'opencode' || model?.split('/', 1)[0] === context.model?.split('/', 1)[0]));
+    const { requests, olderTurns = [], proposal, lastCheck, appliedFiles } = options.chatContext;
+    const history = selectChatHistory(olderTurns, context);
+    const relevant = requests.filter(({ engine, model, task }) => engine === context.engine &&
+      (engine !== 'opencode' || model?.split('/', 1)[0] === context.model?.split('/', 1)[0]) &&
+      !history.some((turn) => turn.task === task));
     if (context.conversation && relevant.at(-1)?.task === redact(previous.task).slice(0, 500)) relevant.pop();
     const state = {
       requests: relevant.length ? relevant.map(({ task }) => task) : undefined,
+      history: history.length ? history : undefined,
       proposal, lastCheck, appliedFiles,
     };
     if (Object.values(state).some((value) => value !== undefined)) context.chatState = state;

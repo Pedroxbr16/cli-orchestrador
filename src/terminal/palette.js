@@ -3,16 +3,22 @@ import { clipLine, terminalLines, terminalText } from './markdown.js';
 
 const fold = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 
-export function createPalette({ output, chalk, theme, select, dismiss }) {
+export function createPalette({ output, chalk, theme, select, dismiss, status }) {
   const { accent, focus } = theme;
   let dialog;
 
   function matches() {
-    const terms = fold(dialog.query).trim().split(/\s+/).filter(Boolean);
+    const query = fold(dialog.query).trim().replace(/^\//, '');
+    const terms = query.split(/\s+/).filter(Boolean);
     const found = dialog.items.filter(({ command, label }) =>
       terms.every((term) => fold(`${command} ${label}`).includes(term)));
-    const exact = found.findIndex(({ command }) => fold(command.trim()) === `/${fold(dialog.query.trim()).replace(/^\//, '')}`);
-    return exact > 0 ? [found[exact], ...found.slice(0, exact), ...found.slice(exact + 1)] : found;
+    if (!query || !dialog.commands) return found;
+    const rank = ({ command }) => {
+      const name = fold(command.trim()).replace(/^\//, '');
+      if (name === query) return 0;
+      return name.startsWith(query) ? 1 : 2;
+    };
+    return found.sort((a, b) => rank(a) - rank(b));
   }
 
   function render() {
@@ -20,7 +26,10 @@ export function createPalette({ output, chalk, theme, select, dismiss }) {
     const columns = output.columns || 80;
     const rows = output.rows || 24;
     const width = Math.max(2, Math.min(74, columns - 4));
-    const maxItems = Math.max(1, Math.min(10, rows - 6));
+    const fields = status();
+    const statusLine = fields.join(chalk.dim('  ·  '));
+    const statusRows = stringWidth(statusLine) <= width - 2 ? [statusLine] : fields;
+    const maxItems = Math.max(1, Math.min(10, rows - 6 - statusRows.length));
     const left = ' '.repeat(Math.max(0, Math.floor((columns - width) / 2)));
     const items = matches();
     const start = Math.max(0, Math.min(dialog.index - maxItems + 1, items.length - maxItems));
@@ -41,15 +50,16 @@ export function createPalette({ output, chalk, theme, select, dismiss }) {
     const content = [
       border('╭', '╮'),
       row(header),
-      row(`${accent('›')} ${query || chalk.dim('Filtrar…')}${accent('▏')}`),
+      ...statusRows.map((text) => row(text)),
+      row(`${accent('❯')} ${query || chalk.dim('Filtrar…')}${accent('▏')}`),
       border('├', '┤'),
       ...options.map(({ command, label, showCommand }, offset) => {
         const focused = start + offset === dialog.index;
         const text = showCommand ? `${focused ? command.trim() : accent(command.trim())}  ${label}` : label;
-        return row(`${focused ? '›' : ' '} ${text}`, focused);
+        return row(`${focused ? '❯' : ' '} ${text}`, focused);
       }),
       ...(!items.length ? [row(chalk.dim('Nenhuma opção correspondente'))] : []),
-      row(chalk.dim(width >= 49 ? '↑↓ navegar   Enter escolher   Tab inserir   Esc voltar' : '↑↓ · Enter · Esc')),
+      row(chalk.dim(width >= 56 ? '↑↓ navegar   Enter escolher   Tab inserir   Esc voltar' : '↑↓  ↵  Tab  Esc')),
       border('╰', '╯'),
     ];
     output.cursorTo(0, 0);
@@ -78,7 +88,7 @@ export function createPalette({ output, chalk, theme, select, dismiss }) {
         output.on('resize', render);
       }
       dialog = {
-        title: terminalText(title), slash, query: '', index: 0,
+        title: terminalText(title), slash, commands: items.some(({ showCommand }) => showCommand), query: '', index: 0,
         items: items.map((item) => ({ ...item, label: terminalText(item.label).replaceAll('\n', ' ') })),
       };
       render();

@@ -34,8 +34,10 @@ com pelo menos um commit e autentique o CLI do provedor.
    e pressione Enter. O banner some ao enviar a primeira tarefa, e o
    chat mostra o perfil que respondeu.
 3. Continue com uma pergunta de acompanhamento, por exemplo `Agora mostre
-   a ideia em uma tabela`. A pergunta e a resposta anteriores são enviadas como referência
-   quando o perfil, engine e modelo continuam os mesmos. O chat também leva
+   a ideia em uma tabela`. O último turno e trechos de até cinco turnos
+   anteriores entram como referência quando perfil, provedor e modelo
+   coincidem. Os trechos usam no máximo 6 KiB no prompt e são compactados
+   localmente, sem uma chamada adicional ao modelo. O chat também leva
    fatos da sessão, como caminhos revisados, arquivos aplicados e o resultado
    do último teste, entre perfis. Pedidos recentes entram como trechos curtos
    somente no mesmo provedor. `/new` limpa esse contexto.
@@ -49,6 +51,9 @@ com pelo menos um commit e autentique o CLI do provedor.
 | `Ctrl+X`, depois `A`, ou `/escolher` | Fixa um perfil ou volta ao modo automático |
 | `Alt+P`, `Ctrl+X` seguido de `M`, ou `/models` | Escolhe o modelo; a seleção é salva no perfil |
 | `Ctrl+X`, depois `N`, ou `/new` | Começa outra conversa com contexto e contadores vazios |
+| `/context` | Mostra a janela informada pelo provedor e as informações disponíveis para o próximo turno |
+| `/salvar` | Guarda localmente um ponto de retomada da conversa |
+| `/resume [id]` | Abre o seletor de conversas salvas ou carrega pelo ID |
 | `Ctrl+J` | Adiciona uma linha ao rascunho; Enter envia a mensagem completa |
 | `/uso` | Mostra tokens, janela de contexto e cota, quando disponíveis |
 | `Alt+T` ou `/thinking` | Mostra ou oculta o progresso e os resumos do provedor neste chat |
@@ -65,15 +70,23 @@ O que você digitar enquanto o agente responde também fica no próximo rascunho
 sem envio automático. Fora de um terminal interativo, os menus usam números
 e os comandos de texto continuam disponíveis.
 
+Use `/salvar` durante a conversa e `/resume` ao voltar ao mesmo projeto.
+O ponto de retomada guarda o último turno, o histórico compactado e até
+três pedidos recentes em `.oraculo/conversations/`, com o mascaramento usual
+de credenciais. A seleção de perfil continua sendo a do chat atual.
+Para retomar um diff, use `/retomar`; `/resume` não recupera propostas
+nem aprovações. `/clear` também inicia uma nova conversa, como `/new`.
+
 `/models` consulta o catálogo do Codex ou do servidor OpenCode V2; no Claude
 Code, oferece os aliases `sonnet`, `opus` e `haiku`. Use `/models <perfil>`
 para escolher diretamente qual perfil será atualizado.
 
-Acima da área de digitação aparecem **modelo**, **provedor** e **esforço**
-do perfil fixo. No modo `auto`, a faixa mostra os dados do último turno;
-o próximo perfil é decidido quando você envia a mensagem. O esforço
-configurado é aplicado pelo Codex. Quando há um diff pendente, a faixa
-indica se ele precisa de revisão ou de confirmação.
+A barra do chat mostra **Modelo**, **Provedor** e **Effort** no prompt, na
+paleta e durante a resposta. No modo `auto`, os campos ficam **a definir**
+antes do primeiro turno. Entre mensagens, a barra mostra o último perfil
+que respondeu; ao enviar, mostra o perfil escolhido para o novo turno.
+O esforço configurado é aplicado pelo Codex. Quando há um diff pendente, o
+prompt indica se ele precisa de revisão ou de confirmação.
 
 Durante a execução, **Thinking** mostra a atividade do agente e os resumos
 oficiais que o Codex envia, quando disponíveis. O Claude Code informa

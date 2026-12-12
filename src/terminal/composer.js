@@ -8,14 +8,15 @@ export function createComposer({ input, output, lineInput, rl, chalk, theme, act
   let accepting = false;
   let prompt = '';
   let beforePrompt;
+  let profileFields = [];
   let draft = [];
   let held;
   let submitted;
   let nextDraft = '';
   let paste;
   let leaderUntil = 0;
-  const continuation = `  ${theme.accent('┃')} ${chalk.dim('…')} ${theme.accent('›')} `;
-  const palette = createPalette({ output, chalk, theme, select: choose, dismiss: drawPrompt });
+  const continuation = `  ${chalk.dim('…')} `;
+  const palette = createPalette({ output, chalk, theme, select: choose, dismiss: drawPrompt, status: () => profileFields });
   const onEnd = () => lineInput.end();
 
   function replaceLine(text) {
@@ -195,9 +196,10 @@ export function createComposer({ input, output, lineInput, rl, chalk, theme, act
       input.setRawMode(originalRaw);
       output.write('\x1b[?2004l');
     },
-    prompt(nextPrompt, renderStatus) {
+    prompt(nextPrompt, renderStatus, fields) {
       prompt = nextPrompt;
       beforePrompt = renderStatus;
+      profileFields = fields;
       drawPrompt();
     },
     take(line) {

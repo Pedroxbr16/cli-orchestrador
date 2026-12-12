@@ -27,19 +27,38 @@ export function createChatView({ output, chalk, theme, pretty, interactive, say 
   const row = (symbol, text) => {
     for (const line of terminalLines(text, width())) say(`  ${symbol} ${line}`);
   };
-  const statusGroup = (symbol, fields) => {
+  const statusGroup = (symbol, fields, { wrap = false } = {}) => {
     const separator = chalk.dim('  ·  ');
     let line = '';
+    const print = (text) => {
+      if (wrap) row(symbol, text);
+      else say(`  ${symbol} ${clipLine(text, width())}`);
+    };
     for (const value of fields) {
       const next = line ? line + separator + value : value;
       if (line && stringWidth(next) > width()) {
-        say(`  ${symbol} ${line}`);
-        line = clipLine(value, width());
+        print(line);
+        line = value;
       } else {
-        line = clipLine(next, width());
+        line = next;
       }
     }
-    if (line) say(`  ${symbol} ${line}`);
+    if (line) print(line);
+  };
+  const profileFields = (profile, automatic) => {
+    const { engine, model, reasoningEffort } = profile ?? {};
+    const modelId = terminalText(model).replaceAll('\n', ' ');
+    const displayModel = terminalText(profile?.actualModel ?? model).replaceAll('\n', ' ');
+    const modelProvider = engine === 'opencode' && modelId.includes('/') ? modelId.split('/', 1)[0] : '';
+    const provider = [PROVIDERS[engine]?.label ?? engine, modelProvider].filter(Boolean).join(' / ');
+    const empty = automatic ? 'a definir' : 'indisponível';
+    const effort = engine === 'codex' ? reasoningEffort ?? 'padrão' : 'não configurável';
+    const field = (label, value) => `${chalk.dim(label)} ${chalk.bold(value)}`;
+    return [
+      field('Modelo', displayModel || (engine ? 'padrão do provedor' : empty)),
+      field('Provedor', provider || empty),
+      field('Effort', engine ? effort : empty),
+    ];
   };
   const clearScreen = () => {
     if (!interactive || process.env.TERM === 'dumb' || typeof output.cursorTo !== 'function' ||
@@ -51,22 +70,14 @@ export function createChatView({ output, chalk, theme, pretty, interactive, say 
 
   return {
     clearScreen,
-    composerStatus(profile, { automatic, proposal, rich }) {
-      const { engine, model, reasoningEffort } = profile ?? {};
-      const modelId = terminalText(model).replaceAll('\n', ' ');
-      const displayModel = terminalText(profile?.actualModel ?? model).replaceAll('\n', ' ');
-      const modelProvider = engine === 'opencode' && modelId.includes('/') ? modelId.split('/', 1)[0] : '';
-      const provider = [PROVIDERS[engine]?.label ?? engine, modelProvider].filter(Boolean).join(' / ');
-      const effort = engine === 'codex' ? reasoningEffort ?? 'padrão' : 'não configurável';
-      const field = (label, value) => `${chalk.dim(label)} ${chalk.bold(value)}`;
-      const fields = profile ? [
-        field('Modelo', displayModel || 'padrão do provedor'),
-        field('Provedor', provider),
-        field('Esforço', effort),
-      ] : [chalk.dim(automatic ? 'Auto · perfil escolhido ao enviar' : 'Perfil indisponível · /escolher')];
-      if (profile && automatic) fields.unshift(chalk.dim(`Último turno: ${profile.agent}`));
-      fields.push(accent('Só leitura'));
-      statusGroup(accent('╭'), fields);
+    profileFields,
+    composerStatus(profile, { automatic, proposal, rich, active } = {}) {
+      const fields = profileFields(profile, automatic);
+      if (active) fields.unshift(chalk.dim(`Respondendo: ${active}`));
+      else if (profile && automatic) fields.unshift(chalk.dim(`Último turno: ${profile.agent}`));
+      else if (automatic) fields.unshift(chalk.dim(width() >= 32 ? 'Auto · perfil escolhido ao enviar' : 'Perfil automático'));
+      else if (!profile) fields.unshift(chalk.dim('Perfil indisponível · /escolher'));
+      statusGroup(accent('╭'), [...fields, accent('Só leitura')], { wrap: true });
       if (proposal) {
         const hint = proposal.approval ? 'Aguardando confirmação · /aplicar confirmar'
           : proposal.tested ? 'Diff testado · /aplicar para revisar' : 'Diff pendente · /aplicar para revisar';
@@ -112,27 +123,56 @@ export function createChatView({ output, chalk, theme, pretty, interactive, say 
       ]) row(chalk.dim('│'), `${accent(key)}  ${description}`);
       say();
     },
+    context({ current, previousTurn, olderTurns, requests, pendingPatch, lastCheck, lastApplied }, window) {
+      const model = terminalText(previousTurn?.model).replaceAll('\n', ' ') || 'padrão';
+      const compact = pretty && width() < 32;
+      const fields = [
+        [compact ? 'Perfil' : 'Perfil ativo', current ?? 'auto'],
+        [compact ? 'Janela' : 'Janela do último turno', window ? contextSummary(window) : 'não informada'],
+        [compact ? 'Turno' : 'Último turno', previousTurn ? `${previousTurn.agent} · ${previousTurn.engine} · ${model}` : 'nenhum'],
+        [compact ? 'Histórico' : 'Turnos compactados', String(olderTurns.length)],
+        [compact ? 'Pedidos' : 'Pedidos recentes', String(requests.length)],
+        ['Proposta', pendingPatch?.approval ? 'aguardando confirmação' : pendingPatch ? 'aguardando revisão' : 'nenhuma'],
+        [compact ? 'Teste' : 'Último teste', { passed: 'passou', failed: 'falhou', canceled: 'cancelado' }[lastCheck?.status] ?? 'nenhum'],
+        [compact ? 'Aplicados' : 'Arquivos aplicados', String(lastApplied?.length ?? 0)],
+      ];
+      if (pretty) {
+        say();
+        row(accent('◇'), chalk.bold(compact ? 'Contexto' : 'Contexto da conversa'));
+      } else say('Contexto da conversa');
+      for (const [label, value] of fields) {
+        if (pretty) row(chalk.dim('│'), `${chalk.bold(label)}: ${value}`);
+        else say(`${label}: ${value}`);
+      }
+      const hint = 'As respostas anteriores só entram no contexto do mesmo perfil, provedor e modelo.';
+      if (pretty) {
+        if (!compact) row(chalk.dim('╰'), hint);
+        say();
+      } else say(hint);
+    },
     welcome(project, selected, richTerminal) {
       say();
-      row(activity('◈'), chalk.bold('Oraculo') + chalk.dim('  /  Chat de desenvolvimento'));
+      row(accent('◈'), accent.bold('Oraculo') + chalk.dim('  /  Chat de desenvolvimento'));
       statusGroup(chalk.dim('─'), [
         chalk.dim('Projeto ') + terminalText(project).replaceAll('\n', ' '),
         chalk.dim('Perfil ') + chalk.bold(selected ?? 'auto'),
         accent('Só leitura'),
       ]);
       say();
-      row(accent('›'), 'O que você quer fazer neste projeto?');
+      row(accent('❯'), 'Descreva uma tarefa ou escolha um comando.');
       statusGroup(chalk.dim('╎'), richTerminal
-        ? [accent('/connect') + ' provedores', accent('/retomar') + ' propostas']
+        ? [accent('/') + ' comandos', accent('/resume') + ' conversas', accent('?') + ' atalhos']
         : [accent('/menu') + ' comandos', accent('/connect') + ' provedores']);
       say();
     },
     beginTurn(text, clearWelcome) {
-      if (!interactive) return;
+      if (!interactive) return false;
       if (clearWelcome && clearScreen()) {
         say();
         row(accent('›'), chalk.bold(`Você  ${terminalText(text)}`));
+        return true;
       }
+      return false;
     },
     answer(text, label, { review = false } = {}) {
       if (!pretty) return say(text);
